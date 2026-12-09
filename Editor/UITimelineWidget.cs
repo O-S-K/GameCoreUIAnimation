@@ -20,7 +20,8 @@ namespace GameCore.UIAnimation.Editor
             None,
             ScrubRuler,
             MoveDelay,
-            ResizeDuration
+            ResizeDuration,
+            ReorderTrack
         }
 
         private const float RulerHeight = 22f;
@@ -30,7 +31,9 @@ namespace GameCore.UIAnimation.Editor
 
         private DragMode _dragMode = DragMode.None;
         private int _dragTrackIndex = -1;
+        private int _reorderTargetIndex = -1;
         private float _dragStartMouseX;
+        private float _dragStartMouseY;
         private float _dragInitialDelay;
         private float _dragInitialDuration;
         private bool _recordedUndoForDrag;
@@ -100,32 +103,38 @@ namespace GameCore.UIAnimation.Editor
             else
             {
                 int soloIdx = UIAnimatorPreviewController.SoloTrackIndex;
-                int swapFrom = -1;
-                int swapTo = -1;
+                float rowsTopY = container.y + RulerHeight + 4f;
 
                 for (int i = 0; i < trackCount; i++)
                 {
                     UIAnimationTrack track = clip.Tracks[i];
                     if (track == null) continue;
 
-                    Rect rowRect = new Rect(container.x, container.y + RulerHeight + 4f + i * RowHeight, container.width, RowHeight);
+                    Rect rowRect = new Rect(container.x, rowsTopY + i * RowHeight, container.width, RowHeight);
                     Rect gutterRect = new Rect(rowRect.x, rowRect.y, gutterW - 1f, rowRect.height);
                     Rect laneRect = new Rect(timelineArea.x, rowRect.y, timelineArea.width, rowRect.height);
 
                     bool isSelected = i == selectedTrackIndex;
                     bool isSoloed = soloIdx == i;
                     bool isDimmedBySolo = soloIdx >= 0 && !isSoloed;
+                    bool isBeingDragged = _dragMode == DragMode.ReorderTrack && _dragTrackIndex == i;
 
                     if (e.type == EventType.Repaint)
                     {
-                        Color rowBg = isSelected
-                            ? new Color(0.20f, 0.32f, 0.48f, 0.60f)
-                            : (i % 2 == 0 ? new Color(1f, 1f, 1f, 0.025f) : Color.clear);
+                        Color rowBg = isBeingDragged
+                            ? new Color(0.28f, 0.45f, 0.68f, 0.72f)
+                            : (isSelected
+                                ? new Color(0.20f, 0.32f, 0.48f, 0.60f)
+                                : (i % 2 == 0 ? new Color(1f, 1f, 1f, 0.025f) : Color.clear));
                         if (rowBg.a > 0f) EditorGUI.DrawRect(rowRect, rowBg);
                     }
 
-                    // 1. Enable toggle
-                    Rect toggleRect = new Rect(gutterRect.x + 5f, gutterRect.y + 5f, 15f, 15f);
+                    // 1. Drag handle ('≡') on far left (ReorderableList style)
+                    Rect handleRect = new Rect(gutterRect.x + 3f, gutterRect.y + 3f, 13f, gutterRect.height - 6f);
+                    EditorGUIUtility.AddCursorRect(handleRect, MouseCursor.Pan);
+
+                    // 2. Enable toggle
+                    Rect toggleRect = new Rect(gutterRect.x + 17f, gutterRect.y + 5f, 15f, 15f);
                     EditorGUI.BeginChangeCheck();
                     bool nextEnabled = EditorGUI.Toggle(toggleRect, track.Enabled);
                     if (EditorGUI.EndChangeCheck())
@@ -135,8 +144,8 @@ namespace GameCore.UIAnimation.Editor
                         onModified?.Invoke();
                     }
 
-                    // 2. Solo ('S') button
-                    Rect soloRect = new Rect(gutterRect.x + 22f, gutterRect.y + 4f, 17f, 17f);
+                    // 3. Solo ('S') button
+                    Rect soloRect = new Rect(gutterRect.x + 34f, gutterRect.y + 4f, 17f, 17f);
                     Color prevBg = GUI.backgroundColor;
                     GUI.backgroundColor = isSoloed ? new Color(1f, 0.72f, 0.18f, 1f) : new Color(0.55f, 0.58f, 0.64f, 0.8f);
                     if (GUI.Button(soloRect, new GUIContent("S", "Solo this track during EditMode preview"), EditorStyles.miniButton))
@@ -146,37 +155,28 @@ namespace GameCore.UIAnimation.Editor
                     }
                     GUI.backgroundColor = prevBg;
 
-                    // 3. Reorder ▲▼ buttons (right side of gutter)
-                    Rect upRect = new Rect(gutterRect.xMax - 33f, gutterRect.y + 4f, 15f, 17f);
-                    Rect downRect = new Rect(gutterRect.xMax - 17f, gutterRect.y + 4f, 15f, 17f);
-                    using (new EditorGUI.DisabledScope(i == 0))
-                    {
-                        if (GUI.Button(upRect, "▲", EditorStyles.miniButtonLeft))
-                        {
-                            swapFrom = i;
-                            swapTo = i - 1;
-                        }
-                    }
-                    using (new EditorGUI.DisabledScope(i == trackCount - 1))
-                    {
-                        if (GUI.Button(downRect, "▼", EditorStyles.miniButtonRight))
-                        {
-                            swapFrom = i;
-                            swapTo = i + 1;
-                        }
-                    }
-
                     Color trackColor = GetTrackColor(track.Kind);
                     if (!track.Enabled || isDimmedBySolo) trackColor.a = 0.28f;
 
                     UIPerfRating perf = track.EvaluatePerformanceRisk(animator.gameObject, out string perfReason);
 
+                    Rect labelAreaRect = new Rect(gutterRect.x + 54f, gutterRect.y, Mathf.Max(20f, gutterRect.width - 58f), gutterRect.height);
+                    EditorGUIUtility.AddCursorRect(labelAreaRect, MouseCursor.Pan);
+
                     if (e.type == EventType.Repaint)
                     {
-                        EditorGUI.DrawRect(new Rect(gutterRect.x + 42f, gutterRect.y + 6f, 4f, gutterRect.height - 12f), trackColor);
+                        // Draw 3 crisp horizontal grab bars for ReorderableList handle
+                        Color gripCol = isBeingDragged ? Color.white : new Color(0.58f, 0.62f, 0.68f, 0.72f);
+                        float gx = handleRect.x + 2f;
+                        float gy = handleRect.y + 5f;
+                        EditorGUI.DrawRect(new Rect(gx, gy, 8f, 1.5f), gripCol);
+                        EditorGUI.DrawRect(new Rect(gx, gy + 3.5f, 8f, 1.5f), gripCol);
+                        EditorGUI.DrawRect(new Rect(gx, gy + 7f, 8f, 1.5f), gripCol);
 
-                        float warnReserve = perf == UIPerfRating.LayoutRebuildRisk ? 16f : 0f;
-                        Rect lblRect = new Rect(gutterRect.x + 49f, gutterRect.y, Mathf.Max(20f, gutterRect.width - 86f - warnReserve), gutterRect.height);
+                        EditorGUI.DrawRect(new Rect(gutterRect.x + 54f, gutterRect.y + 6f, 4f, gutterRect.height - 12f), trackColor);
+
+                        float warnReserve = perf == UIPerfRating.LayoutRebuildRisk ? 18f : 4f;
+                        Rect lblRect = new Rect(gutterRect.x + 61f, gutterRect.y, Mathf.Max(20f, gutterRect.width - 63f - warnReserve), gutterRect.height);
                         var lblStyle = new GUIStyle(EditorStyles.miniLabel)
                         {
                             alignment = TextAnchor.MiddleLeft,
@@ -193,7 +193,7 @@ namespace GameCore.UIAnimation.Editor
 
                         if (perf == UIPerfRating.LayoutRebuildRisk)
                         {
-                            Rect warnRect = new Rect(upRect.x - 16f, gutterRect.y + 4f, 15f, 16f);
+                            Rect warnRect = new Rect(gutterRect.xMax - 18f, gutterRect.y + 4f, 15f, 16f);
                             var warnStyle = new GUIStyle(EditorStyles.miniBoldLabel)
                             {
                                 alignment = TextAnchor.MiddleCenter,
@@ -203,15 +203,17 @@ namespace GameCore.UIAnimation.Editor
                         }
                     }
 
-                    // Click gutter body to select track
+                    // Click/drag gutter handle or label to select & vertically reorder track!
                     if (e.type == EventType.MouseDown && e.button == 0
                         && gutterRect.Contains(e.mousePosition)
                         && !toggleRect.Contains(e.mousePosition)
-                        && !soloRect.Contains(e.mousePosition)
-                        && !upRect.Contains(e.mousePosition)
-                        && !downRect.Contains(e.mousePosition))
+                        && !soloRect.Contains(e.mousePosition))
                     {
                         selectedTrackIndex = i;
+                        _dragMode = DragMode.ReorderTrack;
+                        _dragTrackIndex = i;
+                        _reorderTargetIndex = i;
+                        _dragStartMouseY = e.mousePosition.y;
                         GUI.FocusControl(null);
                         e.Use();
                     }
@@ -258,16 +260,58 @@ namespace GameCore.UIAnimation.Editor
                     }
                 }
 
-                // Apply deferred swap safely outside iteration
-                if (swapFrom >= 0 && swapTo >= 0)
+                // Vertical drag-reorder handling + crisp insertion guide line
+                if (_dragMode == DragMode.ReorderTrack)
                 {
-                    Undo.RecordObject(animator, "Reorder UI Animation Track");
-                    (clip.Tracks[swapFrom], clip.Tracks[swapTo]) = (clip.Tracks[swapTo], clip.Tracks[swapFrom]);
-                    if (selectedTrackIndex == swapFrom) selectedTrackIndex = swapTo;
-                    else if (selectedTrackIndex == swapTo) selectedTrackIndex = swapFrom;
-                    if (UIAnimatorPreviewController.SoloTrackIndex == swapFrom) UIAnimatorPreviewController.SoloTrackIndex = swapTo;
-                    else if (UIAnimatorPreviewController.SoloTrackIndex == swapTo) UIAnimatorPreviewController.SoloTrackIndex = swapFrom;
-                    onModified?.Invoke();
+                    if (e.type == EventType.MouseDrag)
+                    {
+                        float relY = e.mousePosition.y - rowsTopY;
+                        int insertSlot = Mathf.Clamp(Mathf.RoundToInt(relY / RowHeight), 0, trackCount);
+                        _reorderTargetIndex = insertSlot;
+                        e.Use();
+                    }
+                    else if (e.type == EventType.Repaint && _reorderTargetIndex >= 0 && Mathf.Abs(e.mousePosition.y - _dragStartMouseY) > 4f)
+                    {
+                        float lineY = rowsTopY + _reorderTargetIndex * RowHeight - 1f;
+                        Color guideCol = new Color(0.32f, 0.74f, 1f, 1f);
+                        EditorGUI.DrawRect(new Rect(container.x + 2f, lineY, container.width - 4f, 2f), guideCol);
+                        EditorGUI.DrawRect(new Rect(container.x + 2f, lineY - 2f, 6f, 6f), guideCol);
+                    }
+                    else if (e.type == EventType.MouseUp || e.rawType == EventType.MouseUp)
+                    {
+                        if (_dragTrackIndex >= 0 && _dragTrackIndex < trackCount && _reorderTargetIndex >= 0)
+                        {
+                            int dest = _reorderTargetIndex;
+                            if (dest > _dragTrackIndex) dest--;
+                            dest = Mathf.Clamp(dest, 0, trackCount - 1);
+
+                            if (dest != _dragTrackIndex)
+                            {
+                                Undo.RecordObject(animator, "Reorder UI Animation Track");
+                                var moved = clip.Tracks[_dragTrackIndex];
+                                clip.Tracks.RemoveAt(_dragTrackIndex);
+                                clip.Tracks.Insert(dest, moved);
+
+                                selectedTrackIndex = dest;
+                                if (UIAnimatorPreviewController.SoloTrackIndex == _dragTrackIndex)
+                                    UIAnimatorPreviewController.SoloTrackIndex = dest;
+                                else if (UIAnimatorPreviewController.SoloTrackIndex >= 0)
+                                {
+                                    // Keep solo index pointing to the same track after move
+                                    int s = UIAnimatorPreviewController.SoloTrackIndex;
+                                    if (_dragTrackIndex < s && dest >= s) UIAnimatorPreviewController.SoloTrackIndex = s - 1;
+                                    else if (_dragTrackIndex > s && dest <= s) UIAnimatorPreviewController.SoloTrackIndex = s + 1;
+                                }
+
+                                onModified?.Invoke();
+                            }
+                        }
+
+                        _dragMode = DragMode.None;
+                        _dragTrackIndex = -1;
+                        _reorderTargetIndex = -1;
+                        e.Use();
+                    }
                 }
             }
 
