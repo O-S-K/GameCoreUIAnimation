@@ -612,5 +612,119 @@ namespace GameCore.UIAnimation.Tests
             Assert.IsFalse(handle.IsAlive);
             Assert.AreEqual(1f, rt.localScale.x, 0.001f);
         }
+
+        [Test]
+        public void LinkedPreset_UpdatesPropagateImmediatelyToAllLinkedAnimators()
+        {
+            var preset = ScriptableObject.CreateInstance<UIAnimationPresetSO>();
+            preset.Clip = new UIAnimationClip { Name = "SharedShow" };
+            preset.Clip.Tracks.Add(new UIAnimationTrack
+            {
+                Kind = UITrackKind.LocalScale,
+                ValueMode = UIValueMode.Absolute,
+                FromVector = Vector3.zero,
+                ToVector = Vector3.one * 2f,
+                Duration = 0.4f,
+                Ease = EaseType.Linear
+            });
+
+            var goA = CreateUIObject("PopupA");
+            var goB = CreateUIObject("PopupB");
+            var animA = goA.AddComponent<UIAnimator>();
+            var animB = goB.AddComponent<UIAnimator>();
+            animA.Clips.Clear();
+            animB.Clips.Clear();
+            animA.Clips.Add(new UIAnimationClip { Name = "Show", LinkedPreset = preset });
+            animB.Clips.Add(new UIAnimationClip { Name = "Show", LinkedPreset = preset });
+
+            // Edit shared preset once -> both PopupA and PopupB reflect new duration & Retime!
+            preset.Clip.Retime(0.5f);
+            Assert.AreEqual(0.2f, animA.GetClip("Show").TotalDuration, 0.001f);
+            Assert.AreEqual(0.2f, animB.GetClip("Show").TotalDuration, 0.001f);
+
+            animA.Play("Show");
+            animB.Play("Show");
+            UIAnimationRunner.Tick(0.25f, 0.25f);
+            Assert.AreEqual(2f, goA.transform.localScale.x, 0.001f);
+            Assert.AreEqual(2f, goB.transform.localScale.x, 0.001f);
+
+            UnityEngine.Object.DestroyImmediate(preset);
+        }
+
+        [Test]
+        public void UIStaggerGroup_SupportsDirectionsAndCapsMaxTotalSpread()
+        {
+            var container = CreateUIObject("RewardList");
+            for (int i = 0; i < 10; i++)
+            {
+                var item = CreateUIObject($"Item_{i}", container.transform);
+                item.AddComponent<CanvasGroup>();
+            }
+
+            var group = container.AddComponent<UIStaggerGroup>();
+            group.ShowPreset = UIBuiltInPresetKind.FadeIn;
+            group.Direction = UIStaggerDirection.FromCenter;
+            group.BaseDelay = 0.05f;
+            group.StaggerStep = 0.2f; // 9 * 0.2 = 1.8s uncapped
+            group.MaxTotalSpread = 0.45f; // capped to 0.05s per step!
+
+            var clip = group.BuildRuntimeClip(UIBuiltInPresetKind.FadeIn);
+            Assert.AreEqual(10, clip.Tracks.Count);
+
+            // Center items (4 & 5) should start earliest, edge items (0 & 9) latest
+            Assert.Less(clip.Tracks[4].Delay, clip.Tracks[0].Delay);
+            Assert.AreEqual(clip.Tracks[0].Delay, clip.Tracks[9].Delay, 0.001f);
+
+            // Max delay must stay within BaseDelay + MaxTotalSpread * 0.5 (since FromCenter max distance is half-width)
+            float maxDelay = 0f;
+            for (int i = 0; i < clip.Tracks.Count; i++)
+                if (clip.Tracks[i].Delay > maxDelay) maxDelay = clip.Tracks[i].Delay;
+            Assert.LessOrEqual(maxDelay, 0.05f + 0.45f + 0.001f);
+        }
+
+        [Test]
+        public void UITabIndicator_AlignsAccuratelyToAssignedTabCenters()
+        {
+            var bar = CreateUIObject("TabBar");
+            var barRt = bar.GetComponent<RectTransform>();
+            barRt.sizeDelta = new Vector2(600f, 80f);
+
+            var tab0 = CreateUIObject("Tab0", bar.transform).GetComponent<RectTransform>();
+            tab0.anchoredPosition = new Vector2(-150f, 0f);
+            tab0.sizeDelta = new Vector2(180f, 60f);
+
+            var tab1 = CreateUIObject("Tab1", bar.transform).GetComponent<RectTransform>();
+            tab1.anchoredPosition = new Vector2(150f, 0f);
+            tab1.sizeDelta = new Vector2(180f, 60f);
+
+            var indGo = CreateUIObject("Indicator", bar.transform);
+            var indRt = indGo.GetComponent<RectTransform>();
+            indRt.anchoredPosition = new Vector2(-150f, -34f);
+
+            var indicator = indGo.AddComponent<UITabIndicator>();
+            indicator.Tabs = new[] { tab0, tab1 };
+
+            int selectedEventIdx = -1;
+            indicator.OnTabSelected.AddListener(idx => selectedEventIdx = idx);
+
+            indicator.SelectTab(1, instant: true);
+            Assert.AreEqual(1, indicator.ActiveIndex);
+            Assert.AreEqual(1, selectedEventIdx);
+            Assert.AreEqual(150f, indRt.anchoredPosition.x, 0.1f);
+            Assert.AreEqual(-34f, indRt.anchoredPosition.y, 0.1f); // Y preserved when AnimateY is false
+        }
+
+        [Test]
+        public void ClipRetime_ScalesDelaysAndDurationsProportionally()
+        {
+            var clip = new UIAnimationClip { Name = "Test" };
+            clip.Tracks.Add(new UIAnimationTrack { Kind = UITrackKind.LocalScale, Delay = 0.20f, Duration = 0.40f });
+            clip.Tracks.Add(new UIAnimationTrack { Kind = UITrackKind.AudioSfx, Delay = 0.10f });
+
+            clip.Retime(0.5f);
+            Assert.AreEqual(0.10f, clip.Tracks[0].Delay, 0.001f);
+            Assert.AreEqual(0.20f, clip.Tracks[0].Duration, 0.001f);
+            Assert.AreEqual(0.05f, clip.Tracks[1].Delay, 0.001f);
+        }
     }
 }

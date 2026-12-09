@@ -29,6 +29,8 @@ namespace GameCore.UIAnimation.Editor
         private const float ResizeHandleWidth = 7f;
         private const float MinDisplayDuration = 0.5f;
 
+        private static UIAnimationTrack _trackClipboard;
+
         private DragMode _dragMode = DragMode.None;
         private int _dragTrackIndex = -1;
         private int _reorderTargetIndex = -1;
@@ -256,6 +258,14 @@ namespace GameCore.UIAnimation.Editor
                             ? DragMode.ResizeDuration
                             : DragMode.MoveDelay;
                         GUI.FocusControl(null);
+                        e.Use();
+                    }
+
+                    // Right-click context menu on track row or bar!
+                    if (e.type == EventType.ContextClick && rowRect.Contains(e.mousePosition))
+                    {
+                        selectedTrackIndex = i;
+                        ShowTrackContextMenu(animator, clip, i, onModified);
                         e.Use();
                     }
                 }
@@ -506,6 +516,83 @@ namespace GameCore.UIAnimation.Editor
             EditorGUI.DrawRect(new Rect(r.x, r.yMax - 1f, r.width, 1f), sel);
             EditorGUI.DrawRect(new Rect(r.x, r.y, 1f, r.height), sel);
             EditorGUI.DrawRect(new Rect(r.xMax - 1f, r.y, 1f, r.height), sel);
+        }
+
+        private static void ShowTrackContextMenu(UIAnimator animator, UIAnimationClip clip, int trackIndex, Action onModified)
+        {
+            if (clip?.Tracks == null || trackIndex < 0 || trackIndex >= clip.Tracks.Count) return;
+            UIAnimationTrack track = clip.Tracks[trackIndex];
+            float playhead = UIAnimatorPreviewController.IsPreviewing(animator)
+                ? UIAnimatorPreviewController.GetCurrentTime(animator)
+                : 0f;
+
+            var menu = new GenericMenu();
+            menu.AddItem(new GUIContent($"Align Start to Playhead ({playhead:0.##}s)"), false, () =>
+            {
+                Undo.RecordObject(animator, "Align Track Start to Playhead");
+                track.Delay = Mathf.Round(Mathf.Max(0f, playhead) * 100f) * 0.01f;
+                onModified?.Invoke();
+            });
+
+            if (!track.IsInstantCue && track.Kind != UITrackKind.SubAnimator && playhead > track.Delay + 0.02f)
+            {
+                menu.AddItem(new GUIContent($"Match End to Playhead ({playhead - track.Delay:0.##}s)"), false, () =>
+                {
+                    Undo.RecordObject(animator, "Match Track End to Playhead");
+                    track.Duration = Mathf.Max(0.02f, Mathf.Round((playhead - track.Delay) * 100f) * 0.01f);
+                    onModified?.Invoke();
+                });
+            }
+
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Copy Track"), false, () => _trackClipboard = track.Clone());
+            if (_trackClipboard != null)
+            {
+                menu.AddItem(new GUIContent("Paste Track After This"), false, () =>
+                {
+                    Undo.RecordObject(animator, "Paste UI Track");
+                    clip.Tracks.Insert(trackIndex + 1, _trackClipboard.Clone());
+                    onModified?.Invoke();
+                });
+            }
+            else
+            {
+                menu.AddDisabledItem(new GUIContent("Paste Track (Empty)"));
+            }
+
+            menu.AddItem(new GUIContent("Duplicate Track"), false, () =>
+            {
+                Undo.RecordObject(animator, "Duplicate UI Track");
+                clip.Tracks.Insert(trackIndex + 1, track.Clone());
+                onModified?.Invoke();
+            });
+
+            menu.AddSeparator("");
+            bool isSolo = UIAnimatorPreviewController.SoloTrackIndex == trackIndex;
+            menu.AddItem(new GUIContent("Solo Track (S)"), isSolo, () =>
+            {
+                UIAnimatorPreviewController.SoloTrackIndex = isSolo ? -1 : trackIndex;
+                UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+            });
+            menu.AddItem(new GUIContent("Enabled"), track.Enabled, () =>
+            {
+                Undo.RecordObject(animator, "Toggle Track Enabled");
+                track.Enabled = !track.Enabled;
+                onModified?.Invoke();
+            });
+
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Delete Track"), false, () =>
+            {
+                UIAnimatorPreviewController.StopAndRestore();
+                Undo.RecordObject(animator, "Delete UI Track");
+                clip.Tracks.RemoveAt(trackIndex);
+                if (UIAnimatorPreviewController.SoloTrackIndex == trackIndex)
+                    UIAnimatorPreviewController.SoloTrackIndex = -1;
+                onModified?.Invoke();
+            });
+
+            menu.ShowAsContext();
         }
 
         private static string GetTrackPrefixIcon(UITrackKind kind)

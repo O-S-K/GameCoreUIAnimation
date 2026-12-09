@@ -304,8 +304,9 @@ namespace GameCore.UIAnimation
 
             for (int c = 0; c < clips.Count; c++)
             {
-                var clip = clips[c];
-                if (clip == null) continue;
+                var rawClip = clips[c];
+                if (rawClip == null) continue;
+                var clip = rawClip.ResolveEffectiveClip();
                 if (clip.ManageCanvasGroupInteraction)
                     FindOrAddTarget(owner, allowAddCanvasGroup, needsCanvasGroup: true, baselineSource: null);
 

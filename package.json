@@ -1,6 +1,6 @@
 {
   "name": "com.gamecore.uianimation",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "displayName": "GameCore UI Animation & Visual Timeline Studio",
   "description": "Zero-GC struct-based UI animation sequencer with Analytical Spring physics, dockable Timeline Studio, inline Ease Curve bar overlays, Slow-Mo/Loop/Solo EditMode scrub preview with auto-restore, 1-click Mirror Show->Hide, Additive Layers & Clip Chaining, AudioSfx/SubAnimator/SetActive/MaterialFloat cues, Visual Preset Browser, UIButtonJuice, Performance Guard, and GameCoreFramework IUITransition auto-wire.",
   "unity": "6000.0",

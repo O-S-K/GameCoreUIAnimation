@@ -12,6 +12,10 @@ namespace GameCore.UIAnimation
     public sealed class UIAnimationClip
     {
         public string Name = "Show";
+
+        [Tooltip("Optional shared preset asset. When assigned, this clip dynamically uses the asset's tracks so editing 1 preset updates every linked UIAnimator.")]
+        public UIAnimationPresetSO LinkedPreset;
+
         public UILoopMode LoopMode = UILoopMode.None;
 
         [Tooltip("0 = play once, -1 = loop forever, N = play 1 + N times.")]
@@ -39,15 +43,23 @@ namespace GameCore.UIAnimation
         public UnityEvent OnStarted = new UnityEvent();
         public UnityEvent OnCompleted = new UnityEvent();
 
+        public bool HasLinkedPreset => LinkedPreset != null && LinkedPreset.Clip != null;
+
+        /// <summary>
+        /// Returns LinkedPreset.Clip when linked, otherwise returns this clip directly.
+        /// </summary>
+        public UIAnimationClip ResolveEffectiveClip() => HasLinkedPreset ? LinkedPreset.Clip : this;
+
         public float TotalDuration
         {
             get
             {
+                var effective = ResolveEffectiveClip();
                 float max = 0f;
-                if (Tracks == null) return 0f;
-                for (int i = 0; i < Tracks.Count; i++)
+                if (effective.Tracks == null) return 0f;
+                for (int i = 0; i < effective.Tracks.Count; i++)
                 {
-                    var track = Tracks[i];
+                    var track = effective.Tracks[i];
                     if (track == null || !track.Enabled) continue;
                     float end = track.EndTime;
                     if (end > max) max = end;
@@ -56,32 +68,58 @@ namespace GameCore.UIAnimation
             }
         }
 
-        public bool IsInfiniteLoop => LoopMode != UILoopMode.None && LoopCount < 0;
+        public bool IsInfiniteLoop
+        {
+            get
+            {
+                var effective = ResolveEffectiveClip();
+                return effective.LoopMode != UILoopMode.None && effective.LoopCount < 0;
+            }
+        }
+
+        /// <summary>
+        /// Scales Delay and Duration of all tracks proportionally (e.g. 0.8 = 20% faster, 1.25 = 25% slower).
+        /// </summary>
+        public void Retime(float factor)
+        {
+            float scale = Mathf.Clamp(factor, 0.1f, 5f);
+            if (Tracks == null) return;
+            for (int i = 0; i < Tracks.Count; i++)
+            {
+                var track = Tracks[i];
+                if (track == null) continue;
+                track.Delay = Mathf.Round(Mathf.Max(0f, track.Delay * scale) * 100f) * 0.01f;
+                if (!track.IsInstantCue && track.Kind != UITrackKind.SubAnimator)
+                    track.Duration = Mathf.Max(0.02f, Mathf.Round(track.Duration * scale * 100f) * 0.01f);
+            }
+        }
 
         public UIAnimationClip Clone(string newName = null)
         {
+            var effective = ResolveEffectiveClip();
             var clone = new UIAnimationClip
             {
                 Name = string.IsNullOrEmpty(newName) ? Name : newName,
-                LoopMode = LoopMode,
-                LoopCount = LoopCount,
-                UseUnscaledTime = UseUnscaledTime,
-                PlaybackSpeed = PlaybackSpeed,
-                StopOtherClips = StopOtherClips,
-                NextClipOnComplete = NextClipOnComplete,
-                ManageCanvasGroupInteraction = ManageCanvasGroupInteraction,
-                InteractableAtEnd = InteractableAtEnd,
-                Tracks = new List<UIAnimationTrack>(Tracks != null ? Tracks.Count : 0),
+                LinkedPreset = null,
+                LoopMode = effective.LoopMode,
+                LoopCount = effective.LoopCount,
+                UseUnscaledTime = effective.UseUnscaledTime,
+                PlaybackSpeed = effective.PlaybackSpeed,
+                StopOtherClips = effective.StopOtherClips,
+                NextClipOnComplete = effective.NextClipOnComplete,
+                ManageCanvasGroupInteraction = effective.ManageCanvasGroupInteraction,
+                InteractableAtEnd = effective.InteractableAtEnd,
+                Tracks = new List<UIAnimationTrack>(effective.Tracks != null ? effective.Tracks.Count : 0),
                 OnStarted = new UnityEvent(),
                 OnCompleted = new UnityEvent()
             };
 
-            if (Tracks != null)
+            if (effective.Tracks != null)
             {
-                for (int i = 0; i < Tracks.Count; i++)
+                for (int i = 0; i < effective.Tracks.Count; i++)
                 {
-                    if (Tracks[i] != null)
-                        clone.Tracks.Add(Tracks[i].Clone());
+                    if (effective.Tracks[i] != null)
+                        clone.Tracks.Add(effective.Tracks[i].Clone());
                 }
             }
 

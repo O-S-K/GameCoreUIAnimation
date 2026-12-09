@@ -63,12 +63,46 @@ namespace GameCore.UIAnimation.Editor
             }
 
             _selectedClipIndex = Mathf.Clamp(_selectedClipIndex, 0, animator.Clips.Count - 1);
-            UIAnimationClip clip = animator.Clips[_selectedClipIndex];
+            UIAnimationClip rawClip = animator.Clips[_selectedClipIndex];
+            UIAnimationClip clip = rawClip.ResolveEffectiveClip();
+            bool isLinked = rawClip.HasLinkedPreset;
 
-            DrawClipTabs(animator, clip);
+            DrawClipTabs(animator, rawClip);
             GUILayout.Space(4f);
 
-            DrawPreviewTransportBar(animator, clip);
+            // Linked Shared Preset bar (edit 1 asset -> updates 30 popups!)
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUI.BeginChangeCheck();
+                var nextLinked = (UIAnimationPresetSO)EditorGUILayout.ObjectField(
+                    new GUIContent("🔗 Linked Preset", "Optional shared UIAnimationPresetSO. Edits apply to all linked UIAnimators."),
+                    rawClip.LinkedPreset,
+                    typeof(UIAnimationPresetSO),
+                    false);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    UIAnimatorPreviewController.StopAndRestore();
+                    Undo.RecordObject(animator, "Change Linked Preset");
+                    rawClip.LinkedPreset = nextLinked;
+                    EditorUtility.SetDirty(animator);
+                    clip = rawClip.ResolveEffectiveClip();
+                    isLinked = rawClip.HasLinkedPreset;
+                }
+
+                if (isLinked && GUILayout.Button(new GUIContent("Unlink", "Bake a local copy into this UIAnimator"), EditorStyles.miniButton, GUILayout.Width(50f)))
+                {
+                    UIAnimatorPreviewController.StopAndRestore();
+                    Undo.RecordObject(animator, "Unlink Shared Preset");
+                    rawClip.CopyTracksFrom(clip, clearTargets: false);
+                    rawClip.LinkedPreset = null;
+                    EditorUtility.SetDirty(animator);
+                    clip = rawClip;
+                    isLinked = false;
+                }
+            }
+
+            GUILayout.Space(2f);
+            DrawPreviewTransportBar(animator, rawClip);
             GUILayout.Space(4f);
 
             // Interactive Visual Mini-Timeline v2
@@ -79,12 +113,12 @@ namespace GameCore.UIAnimation.Editor
                 scrubTime =>
                 {
                     if (!Application.isPlaying)
-                        UIAnimatorPreviewController.Scrub(animator, clip, scrubTime);
+                        UIAnimatorPreviewController.Scrub(animator, rawClip, scrubTime);
                 },
                 () =>
                 {
-                    EditorUtility.SetDirty(animator);
-                    UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+                    EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : animator);
+                    UIAnimatorPreviewController.ReEvaluateIfActive(animator, rawClip);
                 });
 
             GUILayout.Space(4f);
@@ -96,20 +130,20 @@ namespace GameCore.UIAnimation.Editor
             {
                 UIAnimatorTrackInspectorDrawer.DrawTrackCard(
                     animator,
-                    serializedObject,
+                    isLinked ? null : serializedObject,
                     _selectedClipIndex,
                     clip,
                     ref _selectedTrackIndex,
                     () =>
                     {
-                        EditorUtility.SetDirty(animator);
-                        UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+                        EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : animator);
+                        UIAnimatorPreviewController.ReEvaluateIfActive(animator, rawClip);
                     },
                     Repaint);
             }
 
             GUILayout.Space(4f);
-            DrawClipSettingsFoldout(animator, clip, _selectedClipIndex);
+            DrawClipSettingsFoldout(animator, rawClip, _selectedClipIndex);
             DrawComponentSettingsFoldout();
 
             serializedObject.ApplyModifiedProperties();
@@ -561,6 +595,21 @@ namespace GameCore.UIAnimation.Editor
                 EditorUtility.SetDirty(animator);
             });
 
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Retime Clip/Faster (×0.8)"), false, () =>
+            {
+                Undo.RecordObject(clip.HasLinkedPreset ? (UnityEngine.Object)clip.LinkedPreset : animator, "Retime Clip 0.8x");
+                clip.ResolveEffectiveClip().Retime(0.8f);
+                EditorUtility.SetDirty(clip.HasLinkedPreset ? (UnityEngine.Object)clip.LinkedPreset : animator);
+                UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+            });
+            menu.AddItem(new GUIContent("Retime Clip/Slower (×1.25)"), false, () =>
+            {
+                Undo.RecordObject(clip.HasLinkedPreset ? (UnityEngine.Object)clip.LinkedPreset : animator, "Retime Clip 1.25x");
+                clip.ResolveEffectiveClip().Retime(1.25f);
+                EditorUtility.SetDirty(clip.HasLinkedPreset ? (UnityEngine.Object)clip.LinkedPreset : animator);
+                UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+            });
             menu.AddSeparator("");
             menu.AddItem(new GUIContent("Save Clip As Preset Asset (.asset)..."), false, () => SaveClipAsPresetAsset(clip));
             menu.AddItem(new GUIContent("Load From Preset Asset..."), false, () => LoadClipFromPresetAsset(animator, clip));

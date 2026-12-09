@@ -133,11 +133,12 @@ namespace GameCore.UIAnimation
         public UIAnimationHandle PlayClip(UIAnimationClip clip, bool reverse = false, float speed = 1f, bool? stopExistingOverride = null)
         {
             if (clip == null) return UIAnimationHandle.Invalid;
+            UIAnimationClip effective = clip.ResolveEffectiveClip();
             EnsureBaselineCaptured();
-            bool stopOthers = stopExistingOverride ?? clip.StopOtherClips;
+            bool stopOthers = stopExistingOverride ?? effective.StopOtherClips;
             _currentHandle = UIAnimationRunner.PlayClip(
                 gameObject,
-                clip,
+                effective,
                 reverse: reverse,
                 speed: speed,
                 stopExistingForOwner: stopOthers,

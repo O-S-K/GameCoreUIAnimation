@@ -134,9 +134,31 @@ namespace GameCore.UIAnimation.Editor
             }
 
             _selectedClipIndex = Mathf.Clamp(_selectedClipIndex, 0, _animator.Clips.Count - 1);
-            UIAnimationClip clip = _animator.Clips[_selectedClipIndex];
+            UIAnimationClip rawClip = _animator.Clips[_selectedClipIndex];
+            UIAnimationClip clip = rawClip.ResolveEffectiveClip();
+            bool isLinked = rawClip.HasLinkedPreset;
 
-            DrawTransportAndClipBar(clip);
+            HandleHotkeys(rawClip, clip, isLinked);
+
+            DrawTransportAndClipBar(rawClip, clip, isLinked);
+
+            if (isLinked)
+            {
+                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
+                {
+                    EditorGUILayout.LabelField($"🔗 Linked to shared preset '{rawClip.LinkedPreset.name}' — editing tracks modifies the shared asset for all linked UIAnimators.", EditorStyles.wordWrappedMiniLabel);
+                    if (GUILayout.Button("Ping", EditorStyles.miniButtonLeft, GUILayout.Width(42f)))
+                        EditorGUIUtility.PingObject(rawClip.LinkedPreset);
+                    if (GUILayout.Button("Unlink (Bake Copy)", EditorStyles.miniButtonRight, GUILayout.Width(116f)))
+                    {
+                        Undo.RecordObject(_animator, "Unlink Shared Preset");
+                        rawClip.CopyTracksFrom(clip, clearTargets: false);
+                        rawClip.LinkedPreset = null;
+                        EditorUtility.SetDirty(_animator);
+                        return;
+                    }
+                }
+            }
 
             // Split view: Left wide timeline | Right selected track inspector
             using (new EditorGUILayout.HorizontalScope(GUILayout.ExpandHeight(true)))
@@ -152,12 +174,12 @@ namespace GameCore.UIAnimation.Editor
                         t =>
                         {
                             if (!Application.isPlaying)
-                                UIAnimatorPreviewController.Scrub(_animator, clip, t);
+                                UIAnimatorPreviewController.Scrub(_animator, rawClip, t);
                         },
                         () =>
                         {
-                            EditorUtility.SetDirty(_animator);
-                            UIAnimatorPreviewController.ReEvaluateIfActive(_animator, clip);
+                            EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                            UIAnimatorPreviewController.ReEvaluateIfActive(_animator, rawClip);
                         },
                         minHeight: position.height - 96f);
                     EditorGUILayout.EndScrollView();
@@ -176,14 +198,14 @@ namespace GameCore.UIAnimation.Editor
                     {
                         UIAnimatorTrackInspectorDrawer.DrawTrackCard(
                             _animator,
-                            _serializedAnimator,
+                            isLinked ? null : _serializedAnimator,
                             _selectedClipIndex,
                             clip,
                             ref _selectedTrackIndex,
                             () =>
                             {
-                                EditorUtility.SetDirty(_animator);
-                                UIAnimatorPreviewController.ReEvaluateIfActive(_animator, clip);
+                                EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                                UIAnimatorPreviewController.ReEvaluateIfActive(_animator, rawClip);
                             },
                             Repaint);
                     }
@@ -193,6 +215,71 @@ namespace GameCore.UIAnimation.Editor
                     }
                     EditorGUILayout.EndScrollView();
                 }
+            }
+        }
+
+        private void HandleHotkeys(UIAnimationClip rawClip, UIAnimationClip clip, bool isLinked)
+        {
+            Event e = Event.current;
+            if (e.type != EventType.KeyDown || EditorGUIUtility.editingTextField || Application.isPlaying)
+                return;
+
+            switch (e.keyCode)
+            {
+                case KeyCode.Space:
+                    if (UIAnimatorPreviewController.IsPlaying(_animator))
+                        UIAnimatorPreviewController.Pause();
+                    else
+                        UIAnimatorPreviewController.Play(_animator, rawClip, reverse: false);
+                    e.Use();
+                    Repaint();
+                    break;
+
+                case KeyCode.R:
+                    UIAnimatorPreviewController.StopAndRestore();
+                    e.Use();
+                    Repaint();
+                    break;
+
+                case KeyCode.LeftArrow:
+                case KeyCode.RightArrow:
+                {
+                    float step = e.shift ? 0.10f : 0.02f;
+                    float cur = UIAnimatorPreviewController.IsPreviewing(_animator)
+                        ? UIAnimatorPreviewController.GetCurrentTime(_animator)
+                        : 0f;
+                    float next = cur + (e.keyCode == KeyCode.RightArrow ? step : -step);
+                    UIAnimatorPreviewController.Scrub(_animator, rawClip, next);
+                    e.Use();
+                    Repaint();
+                    break;
+                }
+
+                case KeyCode.D when (e.control || e.command):
+                    if (clip.Tracks != null && _selectedTrackIndex >= 0 && _selectedTrackIndex < clip.Tracks.Count)
+                    {
+                        Undo.RecordObject(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator, "Duplicate UI Track");
+                        clip.Tracks.Insert(_selectedTrackIndex + 1, clip.Tracks[_selectedTrackIndex].Clone());
+                        _selectedTrackIndex++;
+                        EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                        UIAnimatorPreviewController.ReEvaluateIfActive(_animator, rawClip);
+                        e.Use();
+                        Repaint();
+                    }
+                    break;
+
+                case KeyCode.Delete:
+                    if (clip.Tracks != null && _selectedTrackIndex >= 0 && _selectedTrackIndex < clip.Tracks.Count)
+                    {
+                        UIAnimatorPreviewController.StopAndRestore();
+                        Undo.RecordObject(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator, "Delete UI Track");
+                        clip.Tracks.RemoveAt(_selectedTrackIndex);
+                        _selectedTrackIndex = Mathf.Clamp(_selectedTrackIndex, 0, Mathf.Max(0, clip.Tracks.Count - 1));
+                        EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                        e.Use();
+                        Repaint();
+                    }
+                    break;
             }
         }
 
@@ -237,7 +324,7 @@ namespace GameCore.UIAnimation.Editor
             }
         }
 
-        private void DrawTransportAndClipBar(UIAnimationClip clip)
+        private void DrawTransportAndClipBar(UIAnimationClip rawClip, UIAnimationClip clip, bool isLinked)
         {
             using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
             {
@@ -246,17 +333,19 @@ namespace GameCore.UIAnimation.Editor
                 for (int i = 0; i < _animator.Clips.Count; i++)
                     clipNames[i] = string.IsNullOrEmpty(_animator.Clips[i].Name) ? $"Clip {i}" : _animator.Clips[i].Name;
 
-                int nextClip = EditorGUILayout.Popup(_selectedClipIndex, clipNames, EditorStyles.toolbarPopup, GUILayout.Width(110f));
+                int nextClip = EditorGUILayout.Popup(_selectedClipIndex, clipNames, EditorStyles.toolbarPopup, GUILayout.Width(104f));
                 if (nextClip != _selectedClipIndex)
                 {
                     UIAnimatorPreviewController.StopAndRestore();
                     UIAnimatorPreviewController.SoloTrackIndex = -1;
                     _selectedClipIndex = nextClip;
                     _selectedTrackIndex = 0;
-                    clip = _animator.Clips[_selectedClipIndex];
+                    rawClip = _animator.Clips[_selectedClipIndex];
+                    clip = rawClip.ResolveEffectiveClip();
+                    isLinked = rawClip.HasLinkedPreset;
                 }
 
-                GUILayout.Space(6f);
+                GUILayout.Space(4f);
 
                 // Transport buttons
                 bool isPlaying = UIAnimatorPreviewController.IsPlaying(_animator);
@@ -264,28 +353,27 @@ namespace GameCore.UIAnimation.Editor
 
                 if (isPlaying)
                 {
-                    if (GUILayout.Button("⏸ Pause", EditorStyles.toolbarButton, GUILayout.Width(60f)))
+                    if (GUILayout.Button("⏸ Pause", EditorStyles.toolbarButton, GUILayout.Width(58f)))
                         UIAnimatorPreviewController.Pause();
                 }
                 else
                 {
-                    if (GUILayout.Button("▶ Play", EditorStyles.toolbarButton, GUILayout.Width(54f)))
-                        UIAnimatorPreviewController.Play(_animator, clip, reverse: false);
+                    if (GUILayout.Button("▶ Play", EditorStyles.toolbarButton, GUILayout.Width(52f)))
+                        UIAnimatorPreviewController.Play(_animator, rawClip, reverse: false);
                 }
 
-                if (GUILayout.Button("◀ Rev", EditorStyles.toolbarButton, GUILayout.Width(48f)))
-                    UIAnimatorPreviewController.Play(_animator, clip, reverse: true);
+                if (GUILayout.Button("◀ Rev", EditorStyles.toolbarButton, GUILayout.Width(46f)))
+                    UIAnimatorPreviewController.Play(_animator, rawClip, reverse: true);
 
                 using (new EditorGUI.DisabledScope(!isPreviewing))
                 {
-                    if (GUILayout.Button("⏹ Reset", EditorStyles.toolbarButton, GUILayout.Width(56f)))
+                    if (GUILayout.Button("⏹ Reset", EditorStyles.toolbarButton, GUILayout.Width(54f)))
                         UIAnimatorPreviewController.StopAndRestore();
                 }
 
-                // Loop & Slow-Mo speed selector
                 Color prev = GUI.backgroundColor;
                 GUI.backgroundColor = UIAnimatorPreviewController.LoopPreview ? new Color(0.35f, 0.72f, 1f, 1f) : Color.white;
-                UIAnimatorPreviewController.LoopPreview = GUILayout.Toggle(UIAnimatorPreviewController.LoopPreview, "🔁 Loop", EditorStyles.toolbarButton, GUILayout.Width(58f));
+                UIAnimatorPreviewController.LoopPreview = GUILayout.Toggle(UIAnimatorPreviewController.LoopPreview, "🔁", EditorStyles.toolbarButton, GUILayout.Width(26f));
                 GUI.backgroundColor = prev;
 
                 DrawSpeedButton(0.25f);
@@ -293,15 +381,31 @@ namespace GameCore.UIAnimation.Editor
                 DrawSpeedButton(1f);
                 DrawSpeedButton(1.5f);
 
+                GUILayout.Space(4f);
+                if (GUILayout.Button(new GUIContent("×0.8", "Retime entire clip 20% faster"), EditorStyles.toolbarButton, GUILayout.Width(34f)))
+                {
+                    Undo.RecordObject(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator, "Retime Clip 0.8x");
+                    clip.Retime(0.8f);
+                    EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                    UIAnimatorPreviewController.ReEvaluateIfActive(_animator, rawClip);
+                }
+                if (GUILayout.Button(new GUIContent("×1.25", "Retime entire clip 25% slower"), EditorStyles.toolbarButton, GUILayout.Width(40f)))
+                {
+                    Undo.RecordObject(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator, "Retime Clip 1.25x");
+                    clip.Retime(1.25f);
+                    EditorUtility.SetDirty(isLinked ? (UnityEngine.Object)rawClip.LinkedPreset : _animator);
+                    UIAnimatorPreviewController.ReEvaluateIfActive(_animator, rawClip);
+                }
+
                 GUILayout.FlexibleSpace();
 
-                if (GUILayout.Button("+ Track", EditorStyles.toolbarButton, GUILayout.Width(58f)))
+                if (GUILayout.Button("+ Track", EditorStyles.toolbarButton, GUILayout.Width(54f)))
                     UIAnimatorEditor.ShowAddTrackMenuShared(_animator, clip, idx => _selectedTrackIndex = idx);
 
-                if (GUILayout.Button("🎨 Presets", EditorStyles.toolbarButton, GUILayout.Width(72f)))
+                if (GUILayout.Button("🎨 Presets", EditorStyles.toolbarButton, GUILayout.Width(68f)))
                     UIAnimationPresetBrowserWindow.Open(_animator, clip, Repaint);
 
-                if (GUILayout.Button("⇄ Mirror → Hide", EditorStyles.toolbarButton, GUILayout.Width(104f)))
+                if (GUILayout.Button("⇄ Mirror", EditorStyles.toolbarButton, GUILayout.Width(60f)))
                 {
                     UIAnimatorEditor.MirrorClipToHideShared(_animator, clip, idx =>
                     {
@@ -311,7 +415,7 @@ namespace GameCore.UIAnimation.Editor
                     });
                 }
 
-                Rect stagRect = GUILayoutUtility.GetRect(new GUIContent("Stagger"), EditorStyles.toolbarButton, GUILayout.Width(56f));
+                Rect stagRect = GUILayoutUtility.GetRect(new GUIContent("Stagger"), EditorStyles.toolbarButton, GUILayout.Width(54f));
                 if (GUI.Button(stagRect, "Stagger", EditorStyles.toolbarButton))
                 {
                     PopupWindow.Show(stagRect, new UIStaggerWizardPopup(_animator, clip, Repaint));

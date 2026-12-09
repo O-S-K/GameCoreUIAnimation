@@ -117,8 +117,9 @@ namespace GameCore.UIAnimation.Editor
             EvaluateAt(_currentTime);
         }
 
-        public static void ReEvaluateIfActive(UIAnimator animator, UIAnimationClip clip)
+        public static void ReEvaluateIfActive(UIAnimator animator, UIAnimationClip rawClip)
         {
+            UIAnimationClip clip = rawClip != null ? rawClip.ResolveEffectiveClip() : null;
             if (!IsPreviewing(animator) || _activeClip != clip) return;
             float total = Mathf.Max(0f, clip.TotalDuration);
             _currentTime = Mathf.Clamp(_currentTime, 0f, total);
@@ -151,8 +152,11 @@ namespace GameCore.UIAnimation.Editor
             RepaintViews();
         }
 
-        private static void EnsureSession(UIAnimator animator, UIAnimationClip clip)
+        private static void EnsureSession(UIAnimator animator, UIAnimationClip rawClip)
         {
+            UIAnimationClip clip = rawClip != null ? rawClip.ResolveEffectiveClip() : null;
+            if (clip == null) return;
+
             if (_hasSnapshot && _activeAnimator == animator && _activeClip == clip)
                 return;
 

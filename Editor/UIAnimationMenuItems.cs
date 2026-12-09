@@ -42,6 +42,34 @@ namespace GameCore.UIAnimation.Editor
                 Undo.AddComponent<UIButtonJuice>(go);
         }
 
+        [MenuItem("GameCore/UI Animation/Add UIStaggerGroup to Selected", false, 302)]
+        public static void AddUIStaggerGroupToSelected()
+        {
+            var go = Selection.activeGameObject;
+            if (go == null)
+            {
+                EditorUtility.DisplayDialog("GameCore UI Animation", "Select a list/grid container GameObject first.", "OK");
+                return;
+            }
+
+            if (go.GetComponent<UIStaggerGroup>() == null)
+                Undo.AddComponent<UIStaggerGroup>(go);
+        }
+
+        [MenuItem("GameCore/UI Animation/Add UITabIndicator to Selected", false, 303)]
+        public static void AddUITabIndicatorToSelected()
+        {
+            var go = Selection.activeGameObject;
+            if (go == null)
+            {
+                EditorUtility.DisplayDialog("GameCore UI Animation", "Select a Tab Indicator RectTransform GameObject first.", "OK");
+                return;
+            }
+
+            if (go.GetComponent<UITabIndicator>() == null)
+                Undo.AddComponent<UITabIndicator>(go);
+        }
+
         [MenuItem("GameCore/UI Animation/Audit Scene UI Animation Performance", false, 320)]
         public static void AuditScenePerformance()
         {
