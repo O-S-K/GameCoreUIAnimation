@@ -1,0 +1,33 @@
+{
+  "name": "GameCore.UIAnimation.Editor",
+  "rootNamespace": "GameCore.UIAnimation.Editor",
+  "references": [
+    "GameCore.Core",
+    "GameCore.Modules",
+    "GameCore.UIAnimation",
+    "UniTask",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "GAMECORE_TMP_ENABLED"
+    },
+    {
+      "name": "com.unity.textmeshpro",
+      "expression": "3.0.0",
+      "define": "GAMECORE_TMP_ENABLED"
+    }
+  ],
+  "noEngineReferences": false
+}

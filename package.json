@@ -1,0 +1,10 @@
+{
+  "name": "com.gamecore.uianimation",
+  "version": "1.0.0",
+  "displayName": "GameCore UI Animation & Visual Timeline",
+  "description": "Zero-GC struct-based UI animation sequencer with an interactive Inspector Mini-Timeline, live EditMode scrub preview with auto-restore, Visual Easing Curve Picker, 14 built-in presets, Stagger Children, UIButtonJuice, Performance Guard, and plug-and-play IUITransition integration for GameCoreFramework.",
+  "unity": "6000.0",
+  "dependencies": {
+    "com.gamecore.framework": "1.0.0"
+  }
+}
