@@ -61,6 +61,82 @@ namespace GameCore.UIAnimation
         public int TmpMaxVisibleCharacters;
 #endif
 
+        /// <summary>
+        /// Zero-GetComponent fast capture tailored specifically to a single UITrackKind (used by UITween &amp; UIButtonJuice).
+        /// Avoids 5x C++ GetComponent calls when animating pure Transform / RectTransform properties.
+        /// </summary>
+        public void CaptureForKind(GameObject go, UITrackKind kind, bool allowAddCanvasGroup)
+        {
+            this = default;
+            Target = go;
+            if (go == null) return;
+
+            ActiveSelf = go.activeSelf;
+            Transform = go.transform;
+            RectTransform = go.transform as RectTransform;
+            HasRectTransform = RectTransform != null;
+
+            switch (kind)
+            {
+                case UITrackKind.AnchoredPosition:
+                case UITrackKind.ShakePosition:
+                    if (HasRectTransform) AnchoredPosition = RectTransform.anchoredPosition;
+                    return;
+
+                case UITrackKind.SizeDelta:
+                    if (HasRectTransform) SizeDelta = RectTransform.sizeDelta;
+                    return;
+
+                case UITrackKind.LocalScale:
+                case UITrackKind.PunchScale:
+                    LocalScale = Transform.localScale;
+                    return;
+
+                case UITrackKind.LocalPosition:
+                    LocalPosition = Transform.localPosition;
+                    return;
+
+                case UITrackKind.LocalRotationZ:
+                case UITrackKind.LocalRotationEuler:
+                    LocalEulerAngles = Transform.localEulerAngles;
+                    return;
+
+                case UITrackKind.CanvasGroupAlpha:
+                    CanvasGroup = go.GetComponent<CanvasGroup>();
+                    if (CanvasGroup == null && allowAddCanvasGroup) CanvasGroup = go.AddComponent<CanvasGroup>();
+                    HasCanvasGroup = CanvasGroup != null;
+                    if (HasCanvasGroup)
+                    {
+                        CanvasGroupAlpha = CanvasGroup.alpha;
+                        CanvasGroupInteractable = CanvasGroup.interactable;
+                        CanvasGroupBlocksRaycasts = CanvasGroup.blocksRaycasts;
+                    }
+                    return;
+
+                case UITrackKind.GraphicColor:
+                case UITrackKind.GraphicAlpha:
+                case UITrackKind.MaterialFloat:
+                    Graphic = go.GetComponent<Graphic>();
+                    HasGraphic = Graphic != null;
+                    if (HasGraphic)
+                    {
+                        GraphicColor = Graphic.color;
+                        OriginalMaterial = Graphic.material;
+                    }
+                    return;
+
+                case UITrackKind.ImageFillAmount:
+                    Image = go.GetComponent<Image>();
+                    HasImage = Image != null;
+                    if (HasImage) ImageFillAmount = Image.fillAmount;
+                    return;
+
+                default:
+                    Capture(go, allowAddCanvasGroup, needsCanvasGroup: false);
+                    return;
+            }
+        }
+
         public void Capture(GameObject go, bool allowAddCanvasGroup, bool needsCanvasGroup)
         {
             Target = go;
@@ -336,14 +412,23 @@ namespace GameCore.UIAnimation
             return false;
         }
 
-        public void CaptureSingleTarget(GameObject target, bool allowAddCanvasGroup, bool needsCanvasGroup)
+        public void CaptureSingleTarget(GameObject target, bool allowAddCanvasGroup, UITrackKind kind)
         {
             Clear();
             EnsureTrackCapacity(1);
             _trackCount = 1;
             _trackLastCachedValue[0] = int.MinValue;
             _trackCallbackFired[0] = false;
-            _trackTargetIndices[0] = FindOrAddTarget(target, allowAddCanvasGroup, needsCanvasGroup, baselineSource: null);
+            if (target == null)
+            {
+                _trackTargetIndices[0] = -1;
+                return;
+            }
+
+            if (_targets.Length == 0) _targets = new TargetBaseState[4];
+            _targetCount = 1;
+            _targets[0].CaptureForKind(target, kind, allowAddCanvasGroup);
+            _trackTargetIndices[0] = 0;
         }
 
         public void RestoreAll()
@@ -718,12 +803,14 @@ namespace GameCore.UIAnimation
             if (!state.HasGraphic || state.Graphic == null || string.IsNullOrEmpty(track.MaterialPropertyName))
                 return;
 
-            int propId = Shader.PropertyToID(track.MaterialPropertyName);
-            Material mat = state.InstancedMaterial != null ? state.InstancedMaterial : state.OriginalMaterial;
-            if (mat == null || !mat.HasProperty(propId)) return;
-
+            Material mat;
+            int propId;
             if (!state.HasCapturedMaterialFloat)
             {
+                propId = Shader.PropertyToID(track.MaterialPropertyName);
+                mat = state.OriginalMaterial;
+                if (mat == null || !mat.HasProperty(propId)) return;
+
                 state.MaterialFloatPropId = propId;
                 state.OriginalMaterialFloat = mat.GetFloat(propId);
                 if (track.InstantiateMaterial)
@@ -733,6 +820,12 @@ namespace GameCore.UIAnimation
                     mat = state.InstancedMaterial;
                 }
                 state.HasCapturedMaterialFloat = true;
+            }
+            else
+            {
+                propId = state.MaterialFloatPropId;
+                mat = state.InstancedMaterial != null ? state.InstancedMaterial : state.OriginalMaterial;
+                if (mat == null) return;
             }
 
             float from, to;

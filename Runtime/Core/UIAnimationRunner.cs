@@ -39,6 +39,7 @@ namespace GameCore.UIAnimation
         private static UIAnimationRunner _instance;
         private static ActivePlayback[] _slots = new ActivePlayback[64];
         private static int _activeCount;
+        private static int _highWaterSlot;
         private static uint _nextGeneration = 1;
         private static readonly Stack<UIAnimationSnapshot> SnapshotPool = new Stack<UIAnimationSnapshot>(32);
         private static readonly Stack<UIAnimationClip> InlineClipPool = new Stack<UIAnimationClip>(16);
@@ -61,6 +62,7 @@ namespace GameCore.UIAnimation
             _instance = null;
             _slots = new ActivePlayback[64];
             _activeCount = 0;
+            _highWaterSlot = 0;
             _nextGeneration = 1;
             GlobalSpeedMultiplier = 1f;
             ReducedMotion = false;
@@ -101,8 +103,8 @@ namespace GameCore.UIAnimation
         {
             if (_activeCount == 0) return;
 
-            int len = _slots.Length;
-            for (int i = 0; i < len; i++)
+            int limit = Math.Min(_highWaterSlot + 1, _slots.Length);
+            for (int i = 0; i < limit; i++)
             {
                 if (!_slots[i].Active) continue;
                 ref var slot = ref _slots[i];
@@ -259,7 +261,7 @@ namespace GameCore.UIAnimation
             if (gen == 0) gen = ++_nextGeneration;
 
             UIAnimationSnapshot snapshot = RentSnapshot();
-            snapshot.CaptureSingleTarget(owner, allowAddCanvasGroup: Application.isPlaying, needsCanvasGroup: templateTrack.Kind == UITrackKind.CanvasGroupAlpha);
+            snapshot.CaptureSingleTarget(owner, allowAddCanvasGroup: Application.isPlaying, kind: templateTrack.Kind);
 
             ref var slot = ref _slots[slotIdx];
             slot.Active = true;
@@ -436,6 +438,15 @@ namespace GameCore.UIAnimation
             slot.Waiter = null;
             slot.IsPooledInlineClip = false;
             _activeCount = Mathf.Max(0, _activeCount - 1);
+            if (_activeCount == 0)
+            {
+                _highWaterSlot = 0;
+            }
+            else if (index == _highWaterSlot)
+            {
+                while (_highWaterSlot > 0 && !_slots[_highWaterSlot].Active)
+                    _highWaterSlot--;
+            }
 
             if (restoreInitial && snapshot != null)
                 snapshot.RestoreAll();
@@ -468,11 +479,16 @@ namespace GameCore.UIAnimation
         {
             for (int i = 0; i < _slots.Length; i++)
             {
-                if (!_slots[i].Active) return i;
+                if (!_slots[i].Active)
+                {
+                    if (i > _highWaterSlot) _highWaterSlot = i;
+                    return i;
+                }
             }
 
             int oldLen = _slots.Length;
             Array.Resize(ref _slots, oldLen * 2);
+            if (oldLen > _highWaterSlot) _highWaterSlot = oldLen;
             return oldLen;
         }
 
