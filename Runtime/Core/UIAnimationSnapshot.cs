@@ -1,6 +1,8 @@
 using System;
 using System.Globalization;
 using System.Text;
+using GameCore;
+using GameCore.Abstractions;
 using UnityEngine;
 using UnityEngine.UI;
 #if GAMECORE_TMP_ENABLED
@@ -27,6 +29,7 @@ namespace GameCore.UIAnimation
 #endif
 
         public bool HasRectTransform;
+        public bool ActiveSelf;
         public Vector2 AnchoredPosition;
         public Vector2 SizeDelta;
         public Vector3 LocalPosition;
@@ -40,6 +43,11 @@ namespace GameCore.UIAnimation
 
         public bool HasGraphic;
         public Color GraphicColor;
+        public Material OriginalMaterial;
+        public Material InstancedMaterial;
+        public int MaterialFloatPropId;
+        public float OriginalMaterialFloat;
+        public bool HasCapturedMaterialFloat;
 
         public bool HasImage;
         public float ImageFillAmount;
@@ -58,6 +66,7 @@ namespace GameCore.UIAnimation
             Target = go;
             if (go == null) return;
 
+            ActiveSelf = go.activeSelf;
             Transform = go.transform;
             RectTransform = go.transform as RectTransform;
             HasRectTransform = RectTransform != null;
@@ -90,7 +99,12 @@ namespace GameCore.UIAnimation
             if (HasGraphic)
             {
                 GraphicColor = Graphic.color;
+                OriginalMaterial = Graphic.material;
             }
+            InstancedMaterial = null;
+            MaterialFloatPropId = 0;
+            OriginalMaterialFloat = 0f;
+            HasCapturedMaterialFloat = false;
 
             Image = Graphic as Image ?? go.GetComponent<Image>();
             HasImage = Image != null;
@@ -121,6 +135,9 @@ namespace GameCore.UIAnimation
         {
             if (Target == null) return;
 
+            if (Target.activeSelf != ActiveSelf)
+                Target.SetActive(ActiveSelf);
+
             if (HasRectTransform && RectTransform != null)
             {
                 RectTransform.anchoredPosition = AnchoredPosition;
@@ -143,6 +160,21 @@ namespace GameCore.UIAnimation
             if (HasGraphic && Graphic != null)
             {
                 Graphic.color = GraphicColor;
+                if (HasCapturedMaterialFloat)
+                {
+                    if (InstancedMaterial != null)
+                    {
+                        Graphic.material = OriginalMaterial;
+                        if (Application.isPlaying) UnityEngine.Object.Destroy(InstancedMaterial);
+                        else UnityEngine.Object.DestroyImmediate(InstancedMaterial);
+                        InstancedMaterial = null;
+                    }
+                    else if (OriginalMaterial != null && OriginalMaterial.HasProperty(MaterialFloatPropId))
+                    {
+                        OriginalMaterial.SetFloat(MaterialFloatPropId, OriginalMaterialFloat);
+                    }
+                    HasCapturedMaterialFloat = false;
+                }
             }
 
             if (HasImage && Image != null)
@@ -402,34 +434,52 @@ namespace GameCore.UIAnimation
     {
         private static readonly StringBuilder SharedSb = new StringBuilder(64);
 
-        public static void ApplyInitialState(UIAnimationClip clip, UIAnimationSnapshot snapshot)
+        public static void ApplyInitialState(UIAnimationClip clip, UIAnimationSnapshot snapshot, int soloTrackIndex = -1)
         {
             if (clip == null || snapshot == null || clip.Tracks == null) return;
 
             for (int i = 0; i < clip.Tracks.Count; i++)
             {
+                if (soloTrackIndex >= 0 && i != soloTrackIndex) continue;
                 var track = clip.Tracks[i];
-                if (track == null || !track.Enabled || !track.ApplyStartStateOnInit) continue;
-                if (track.Kind == UITrackKind.CallbackEvent) continue;
+                if (track == null || !track.Enabled) continue;
+
+                if (track.Kind == UITrackKind.CallbackEvent || track.Kind == UITrackKind.AudioSfx || track.Kind == UITrackKind.SubAnimator)
+                    continue;
 
                 int targetIdx = snapshot.GetTargetIndexForTrack(i);
                 if (targetIdx < 0) continue;
 
+                if (track.Kind == UITrackKind.SetActive)
+                {
+                    if (track.SetInitialInverseActive && track.Delay > 0.0001f)
+                    {
+                        var go = snapshot.GetTarget(targetIdx).Target;
+                        if (go != null && go.activeSelf != !track.SetActiveState)
+                            go.SetActive(!track.SetActiveState);
+                    }
+                    continue;
+                }
+
+                if (!track.ApplyStartStateOnInit) continue;
                 EvaluateTrack(track, i, ref snapshot.GetTarget(targetIdx), snapshot, normalizedTime: 0f, fireCallbacks: false);
             }
         }
 
-        public static void EvaluateClip(UIAnimationClip clip, UIAnimationSnapshot snapshot, float clipTime, bool fireCallbacks)
+        public static void EvaluateClip(
+            UIAnimationClip clip,
+            UIAnimationSnapshot snapshot,
+            float clipTime,
+            bool fireCallbacks,
+            int soloTrackIndex = -1)
         {
             if (clip == null || snapshot == null || clip.Tracks == null) return;
 
             for (int i = 0; i < clip.Tracks.Count; i++)
             {
+                if (soloTrackIndex >= 0 && i != soloTrackIndex) continue;
                 var track = clip.Tracks[i];
                 if (track == null || !track.Enabled) continue;
-
-                int targetIdx = snapshot.GetTargetIndexForTrack(i);
-                if (targetIdx < 0 && track.Kind != UITrackKind.CallbackEvent) continue;
 
                 if (track.Kind == UITrackKind.CallbackEvent)
                 {
@@ -437,6 +487,50 @@ namespace GameCore.UIAnimation
                     {
                         snapshot.SetCallbackFired(i, true);
                         track.OnTrigger?.Invoke();
+                    }
+                    continue;
+                }
+
+                if (track.Kind == UITrackKind.AudioSfx)
+                {
+                    if (fireCallbacks && clipTime >= track.Delay && !snapshot.HasCallbackFired(i))
+                    {
+                        snapshot.SetCallbackFired(i, true);
+                        if (!string.IsNullOrEmpty(track.SfxKey) && Core.TryGet<IAudioService>(out var audio))
+                            audio.Play(track.SfxKey);
+                    }
+                    continue;
+                }
+
+                if (track.Kind == UITrackKind.SubAnimator)
+                {
+                    if (fireCallbacks && clipTime >= track.Delay && !snapshot.HasCallbackFired(i))
+                    {
+                        snapshot.SetCallbackFired(i, true);
+                        if (track.SubAnimator != null && track.SubAnimator.HasClip(track.SubClipName))
+                            track.SubAnimator.Play(track.SubClipName, reverse: track.SubPlayReverse);
+                    }
+                    continue;
+                }
+
+                int targetIdx = snapshot.GetTargetIndexForTrack(i);
+                if (targetIdx < 0) continue;
+
+                if (track.Kind == UITrackKind.SetActive)
+                {
+                    var go = snapshot.GetTarget(targetIdx).Target;
+                    if (go != null)
+                    {
+                        if (clipTime >= track.Delay)
+                        {
+                            if (go.activeSelf != track.SetActiveState)
+                                go.SetActive(track.SetActiveState);
+                        }
+                        else if (track.SetInitialInverseActive)
+                        {
+                            if (go.activeSelf != !track.SetActiveState)
+                                go.SetActive(!track.SetActiveState);
+                        }
                     }
                     continue;
                 }
@@ -467,7 +561,7 @@ namespace GameCore.UIAnimation
             if (state.Target == null) return;
 
             float t = Mathf.Clamp01(normalizedTime);
-            float eased = UIEase.Evaluate(track.Ease, t, track.CustomCurve);
+            float eased = UIEase.Evaluate(track.Ease, t, track.CustomCurve, track.SpringFrequency, track.SpringDamping);
 
             switch (track.Kind)
             {
@@ -568,7 +662,7 @@ namespace GameCore.UIAnimation
                 {
                     if (state.Transform == null) return;
                     // Damped harmonic spring — deterministic at every t in [0, 1]
-                    if (t <= 0f || t >= 1f)
+                    if (t <= 0f || t >= 1f || (Application.isPlaying && UIAnimationRunner.ReducedMotion))
                     {
                         state.Transform.localScale = state.LocalScale;
                         return;
@@ -583,7 +677,7 @@ namespace GameCore.UIAnimation
                 case UITrackKind.ShakePosition:
                 {
                     if (!state.HasRectTransform || state.RectTransform == null) return;
-                    if (t <= 0f || t >= 1f)
+                    if (t <= 0f || t >= 1f || (Application.isPlaying && UIAnimationRunner.ReducedMotion))
                     {
                         state.RectTransform.anchoredPosition = state.AnchoredPosition;
                         return;
@@ -609,7 +703,40 @@ namespace GameCore.UIAnimation
                     EvaluateNumberCounter(track, trackIndex, ref state, snapshot, eased);
                     break;
                 }
+
+                case UITrackKind.MaterialFloat:
+                {
+                    EvaluateMaterialFloat(track, ref state, eased);
+                    break;
+                }
             }
+        }
+
+        private static void EvaluateMaterialFloat(UIAnimationTrack track, ref TargetBaseState state, float eased)
+        {
+            if (!state.HasGraphic || state.Graphic == null || string.IsNullOrEmpty(track.MaterialPropertyName))
+                return;
+
+            int propId = Shader.PropertyToID(track.MaterialPropertyName);
+            Material mat = state.InstancedMaterial != null ? state.InstancedMaterial : state.OriginalMaterial;
+            if (mat == null || !mat.HasProperty(propId)) return;
+
+            if (!state.HasCapturedMaterialFloat)
+            {
+                state.MaterialFloatPropId = propId;
+                state.OriginalMaterialFloat = mat.GetFloat(propId);
+                if (track.InstantiateMaterial)
+                {
+                    state.InstancedMaterial = new Material(mat);
+                    state.Graphic.material = state.InstancedMaterial;
+                    mat = state.InstancedMaterial;
+                }
+                state.HasCapturedMaterialFloat = true;
+            }
+
+            float from, to;
+            ResolveFloat(track, state.OriginalMaterialFloat, out from, out to);
+            mat.SetFloat(propId, Mathf.LerpUnclamped(from, to, eased));
         }
 
         private static void EvaluateTextReveal(int trackIndex, ref TargetBaseState state, UIAnimationSnapshot snapshot, float eased)

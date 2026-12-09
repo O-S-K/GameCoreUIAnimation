@@ -29,6 +29,12 @@ namespace GameCore.UIAnimation
         public EaseType Ease = EaseType.OutBack;
         public AnimationCurve CustomCurve = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
 
+        // Analytical Spring physics parameters (used when Ease == EaseType.Spring)
+        [Range(2f, 36f)]
+        public float SpringFrequency = 12f;
+        [Range(0.08f, 1.5f)]
+        public float SpringDamping = 0.55f;
+
         public UIValueMode ValueMode = UIValueMode.Absolute;
 
         [Tooltip("Apply this track's start value immediately when the clip starts (t=0), even if Delay > 0.")]
@@ -67,9 +73,41 @@ namespace GameCore.UIAnimation
         // CallbackEvent payload
         public UnityEvent OnTrigger = new UnityEvent();
 
-        public float EndTime => Kind == UITrackKind.CallbackEvent
-            ? Mathf.Max(0f, Delay)
-            : Mathf.Max(0f, Delay) + Mathf.Max(0f, Duration);
+        // AudioSfx payload (triggers Core.Audio.Play at Delay)
+        public string SfxKey = string.Empty;
+
+        // SubAnimator payload (triggers a child UIAnimator clip at Delay)
+        public UIAnimator SubAnimator;
+        public string SubClipName = "Show";
+        public bool SubPlayReverse = false;
+
+        // SetActive payload (toggles Target active state at Delay)
+        public bool SetActiveState = true;
+        public bool SetInitialInverseActive = true;
+
+        // MaterialFloat payload (animates shader float on Graphic.materialForRendering / Graphic.material)
+        public string MaterialPropertyName = "_Progress";
+        public bool InstantiateMaterial = true;
+
+        public bool IsInstantCue =>
+            Kind == UITrackKind.CallbackEvent
+            || Kind == UITrackKind.AudioSfx
+            || Kind == UITrackKind.SetActive;
+
+        public float EndTime
+        {
+            get
+            {
+                float d = Mathf.Max(0f, Delay);
+                if (IsInstantCue) return d;
+                if (Kind == UITrackKind.SubAnimator && SubAnimator != null)
+                {
+                    var subClip = SubAnimator.GetClip(SubClipName);
+                    if (subClip != null) return d + Mathf.Max(0.05f, subClip.TotalDuration);
+                }
+                return d + Mathf.Max(0f, Duration);
+            }
+        }
 
         public GameObject ResolveTarget(GameObject owner) => Target != null ? Target : owner;
 
@@ -103,6 +141,10 @@ namespace GameCore.UIAnimation
                 case UITrackKind.TextReveal: return "Text Reveal";
                 case UITrackKind.NumberCounter: return "Counter";
                 case UITrackKind.CallbackEvent: return "Callback";
+                case UITrackKind.AudioSfx: return "SFX";
+                case UITrackKind.SubAnimator: return "SubAnim";
+                case UITrackKind.SetActive: return "SetActive";
+                case UITrackKind.MaterialFloat: return "MatFloat";
                 default: return kind.ToString();
             }
         }
@@ -168,6 +210,8 @@ namespace GameCore.UIAnimation
                 Duration = Duration,
                 Ease = Ease,
                 CustomCurve = CustomCurve != null ? new AnimationCurve(CustomCurve.keys) : AnimationCurve.EaseInOut(0f, 0f, 1f, 1f),
+                SpringFrequency = SpringFrequency,
+                SpringDamping = SpringDamping,
                 ValueMode = ValueMode,
                 ApplyStartStateOnInit = ApplyStartStateOnInit,
                 FromVector = FromVector,
@@ -186,7 +230,15 @@ namespace GameCore.UIAnimation
                 NumberPrefix = NumberPrefix,
                 NumberSuffix = NumberSuffix,
                 WholeNumbers = WholeNumbers,
-                OnTrigger = new UnityEvent()
+                OnTrigger = new UnityEvent(),
+                SfxKey = SfxKey,
+                SubAnimator = SubAnimator,
+                SubClipName = SubClipName,
+                SubPlayReverse = SubPlayReverse,
+                SetActiveState = SetActiveState,
+                SetInitialInverseActive = SetInitialInverseActive,
+                MaterialPropertyName = MaterialPropertyName,
+                InstantiateMaterial = InstantiateMaterial
             };
             return copy;
         }

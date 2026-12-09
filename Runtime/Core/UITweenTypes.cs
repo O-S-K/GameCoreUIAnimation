@@ -20,7 +20,11 @@ namespace GameCore.UIAnimation
         ShakePosition = 11,
         TextReveal = 12,
         NumberCounter = 13,
-        CallbackEvent = 14
+        CallbackEvent = 14,
+        AudioSfx = 15,
+        SubAnimator = 16,
+        SetActive = 17,
+        MaterialFloat = 18
     }
 
     public enum UILoopMode

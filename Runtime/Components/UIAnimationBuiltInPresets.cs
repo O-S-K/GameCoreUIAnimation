@@ -126,6 +126,7 @@ namespace GameCore.UIAnimation
 
             clip.ManageCanvasGroupInteraction = isShow || isHide;
             clip.InteractableAtEnd = !isHide;
+            clip.StopOtherClips = preset != UIBuiltInPresetKind.PunchScale && preset != UIBuiltInPresetKind.Shake;
         }
 
         public static void AddPresetTracks(UIAnimationClip clip, UIBuiltInPresetKind preset, GameObject target, float baseDelay)

@@ -4,8 +4,8 @@ using UnityEngine;
 namespace GameCore.UIAnimation
 {
     /// <summary>
-    /// 31 standard Robert Penner easing curves plus CustomCurve support.
-    /// Pure value math — zero GC allocations.
+    /// 31 standard Robert Penner easing curves + Analytical Spring Physics + CustomCurve.
+    /// Pure closed-form value math — zero GC allocations & 100% deterministic for EditMode scrub.
     /// </summary>
     public enum EaseType
     {
@@ -51,7 +51,12 @@ namespace GameCore.UIAnimation
         OutBounce = 29,
         InOutBounce = 30,
 
-        CustomCurve = 31
+        CustomCurve = 31,
+
+        /// <summary>
+        /// Closed-form analytical damped harmonic spring (iOS/AAA organic feel, 0 B GC, scrub-deterministic).
+        /// </summary>
+        Spring = 32
     }
 
     public static class UIEase
@@ -64,7 +69,12 @@ namespace GameCore.UIAnimation
         private const float ElasticC4 = (2f * Pi) / 3f;
         private const float ElasticC5 = (2f * Pi) / 4.5f;
 
-        public static float Evaluate(EaseType ease, float t, AnimationCurve customCurve = null)
+        public static float Evaluate(
+            EaseType ease,
+            float t,
+            AnimationCurve customCurve = null,
+            float springFrequency = 12f,
+            float springDamping = 0.55f)
         {
             if (t <= 0f)
             {
@@ -190,9 +200,85 @@ namespace GameCore.UIAnimation
                 case EaseType.CustomCurve:
                     return customCurve != null && customCurve.length > 0 ? customCurve.Evaluate(t) : t;
 
+                case EaseType.Spring:
+                    return EvaluateSpringInternal(t, springFrequency, springDamping);
+
                 default:
                     return t;
             }
+        }
+
+        /// <summary>
+        /// Returns the symmetric mirror ease for auto-generating Hide clips from Show clips
+        /// (e.g. OutBack -> InBack, OutCubic -> InCubic, Spring -> InBack).
+        /// </summary>
+        public static EaseType Mirror(EaseType ease)
+        {
+            switch (ease)
+            {
+                case EaseType.InSine: return EaseType.OutSine;
+                case EaseType.OutSine: return EaseType.InSine;
+                case EaseType.InQuad: return EaseType.OutQuad;
+                case EaseType.OutQuad: return EaseType.InQuad;
+                case EaseType.InCubic: return EaseType.OutCubic;
+                case EaseType.OutCubic: return EaseType.InCubic;
+                case EaseType.InQuart: return EaseType.OutQuart;
+                case EaseType.OutQuart: return EaseType.InQuart;
+                case EaseType.InQuint: return EaseType.OutQuint;
+                case EaseType.OutQuint: return EaseType.InQuint;
+                case EaseType.InExpo: return EaseType.OutExpo;
+                case EaseType.OutExpo: return EaseType.InExpo;
+                case EaseType.InCirc: return EaseType.OutCirc;
+                case EaseType.OutCirc: return EaseType.InCirc;
+                case EaseType.InBack: return EaseType.OutBack;
+                case EaseType.OutBack: return EaseType.InBack;
+                case EaseType.InElastic: return EaseType.OutElastic;
+                case EaseType.OutElastic: return EaseType.InElastic;
+                case EaseType.InBounce: return EaseType.OutBounce;
+                case EaseType.OutBounce: return EaseType.InBounce;
+                case EaseType.Spring: return EaseType.InBack;
+                default: return ease;
+            }
+        }
+
+        private static float EvaluateSpringInternal(float t, float frequency, float dampingRatio)
+        {
+            float omega = Mathf.Clamp(frequency, 2f, 36f);
+            float zeta = Mathf.Clamp(dampingRatio, 0.08f, 1.5f);
+
+            float raw;
+            if (zeta < 0.999f)
+            {
+                // Under-damped spring: crisp organic overshoot
+                float wd = omega * Mathf.Sqrt(1f - zeta * zeta);
+                float env = Mathf.Exp(-zeta * omega * t);
+                raw = 1f - env * (Mathf.Cos(wd * t) + (zeta * omega / wd) * Mathf.Sin(wd * t));
+            }
+            else if (zeta <= 1.001f)
+            {
+                // Critically damped spring: fastest settle with 0 overshoot
+                float env = Mathf.Exp(-omega * t);
+                raw = 1f - env * (1f + omega * t);
+            }
+            else
+            {
+                // Over-damped spring
+                float s = Mathf.Sqrt(zeta * zeta - 1f);
+                float r1 = -omega * (zeta - s);
+                float r2 = -omega * (zeta + s);
+                float c1 = r2 / (r2 - r1);
+                float c2 = -r1 / (r2 - r1);
+                raw = 1f - (c1 * Mathf.Exp(r1 * t) + c2 * Mathf.Exp(r2 * t));
+            }
+
+            // Smooth end-window blend over last 8% so spring always lands cleanly at exact 1.0 at t=1
+            if (t > 0.92f)
+            {
+                float blend = (t - 0.92f) / 0.08f;
+                blend = blend * blend * (3f - 2f * blend);
+                raw = Mathf.LerpUnclamped(raw, 1f, blend);
+            }
+            return raw;
         }
 
         private static float OutBounceInternal(float x)

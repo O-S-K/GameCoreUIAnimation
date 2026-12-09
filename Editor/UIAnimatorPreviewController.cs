@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEditorInternal;
@@ -7,22 +8,39 @@ using UnityEngine.SceneManagement;
 namespace GameCore.UIAnimation.Editor
 {
     /// <summary>
-    /// Bulletproof EditMode live preview & scrub controller for UIAnimator.
-    /// Captures exact baseline state before previewing and guarantees 100% auto-restore on:
-    /// Reset, Deselect, Scene Save, Prefab Save/Close, Assembly Reload, or Entering Play Mode.
+    /// Bulletproof EditMode live preview & scrub controller for UIAnimator v2.
+    /// Supports Slow-Mo speed (0.25x..1.5x), Loop preview, Solo track isolation,
+    /// nested SubAnimator live scrub, and guaranteed 100% auto-restore on:
+    /// Reset, Deselect (unless Timeline Studio is locked), Scene Save, Prefab Save/Close,
+    /// Assembly Reload, or Entering Play Mode.
     /// </summary>
     [InitializeOnLoad]
     public static class UIAnimatorPreviewController
     {
+        private struct SubSession
+        {
+            public int ParentTrackIndex;
+            public UIAnimator SubAnimator;
+            public UIAnimationClip SubClip;
+            public UIAnimationSnapshot Snapshot;
+        }
+
         private static UIAnimator _activeAnimator;
         private static UIAnimationClip _activeClip;
         private static readonly UIAnimationSnapshot Snapshot = new UIAnimationSnapshot();
+        private static readonly List<SubSession> SubSessions = new List<SubSession>(4);
+
         private static bool _hasSnapshot;
         private static bool _isPlaying;
         private static bool _isReverse;
         private static float _currentTime;
         private static double _lastEditorTime;
         private static bool _pingPongBackward;
+
+        public static float PreviewSpeed { get; set; } = 1f;
+        public static bool LoopPreview { get; set; } = false;
+        public static int SoloTrackIndex { get; set; } = -1;
+        public static bool KeepAliveAcrossSelection { get; set; } = false;
 
         static UIAnimatorPreviewController()
         {
@@ -114,6 +132,13 @@ namespace GameCore.UIAnimation.Editor
             _pingPongBackward = false;
             _currentTime = 0f;
 
+            for (int i = SubSessions.Count - 1; i >= 0; i--)
+            {
+                SubSessions[i].Snapshot?.RestoreAll();
+                SubSessions[i].Snapshot?.Clear();
+            }
+            SubSessions.Clear();
+
             if (_hasSnapshot)
             {
                 Snapshot.RestoreAll();
@@ -131,17 +156,37 @@ namespace GameCore.UIAnimation.Editor
             if (_hasSnapshot && _activeAnimator == animator && _activeClip == clip)
                 return;
 
-            // Restore previous preview cleanly before starting a new one
             if (_hasSnapshot)
-            {
-                Snapshot.RestoreAll();
-                Snapshot.Clear();
-                _hasSnapshot = false;
-            }
+                StopAndRestore();
 
             _activeAnimator = animator;
             _activeClip = clip;
             Snapshot.Capture(animator.gameObject, clip, allowAddCanvasGroup: false);
+
+            // Capture SubAnimator snapshots for seamless EditMode scrubbing
+            SubSessions.Clear();
+            if (clip.Tracks != null)
+            {
+                for (int i = 0; i < clip.Tracks.Count; i++)
+                {
+                    var tr = clip.Tracks[i];
+                    if (tr == null || !tr.Enabled || tr.Kind != UITrackKind.SubAnimator) continue;
+                    if (tr.SubAnimator == null || tr.SubAnimator == animator) continue;
+                    var subClip = tr.SubAnimator.GetClip(tr.SubClipName);
+                    if (subClip == null) continue;
+
+                    var subSnap = new UIAnimationSnapshot();
+                    subSnap.Capture(tr.SubAnimator.gameObject, subClip, allowAddCanvasGroup: false);
+                    SubSessions.Add(new SubSession
+                    {
+                        ParentTrackIndex = i,
+                        SubAnimator = tr.SubAnimator,
+                        SubClip = subClip,
+                        Snapshot = subSnap
+                    });
+                }
+            }
+
             _hasSnapshot = true;
             _currentTime = 0f;
         }
@@ -150,10 +195,41 @@ namespace GameCore.UIAnimation.Editor
         {
             if (!_hasSnapshot || _activeAnimator == null || _activeClip == null) return;
 
-            // Restore baseline first so switching/removing tracks or scrubbing backwards never leaves stale offsets
+            for (int i = SubSessions.Count - 1; i >= 0; i--)
+                SubSessions[i].Snapshot?.RestoreAll();
+
             Snapshot.RestoreAll();
             Snapshot.ResetCallbackFlags();
-            UIAnimationEvaluator.EvaluateClip(_activeClip, Snapshot, time, fireCallbacks: false);
+
+            int solo = SoloTrackIndex >= 0 && SoloTrackIndex < _activeClip.Tracks.Count ? SoloTrackIndex : -1;
+            UIAnimationEvaluator.EvaluateClip(_activeClip, Snapshot, time, fireCallbacks: false, soloTrackIndex: solo);
+
+            // Live-evaluate nested SubAnimator tracks
+            for (int i = 0; i < SubSessions.Count; i++)
+            {
+                var sub = SubSessions[i];
+                if (solo >= 0 && sub.ParentTrackIndex != solo) continue;
+                if (sub.ParentTrackIndex < 0 || sub.ParentTrackIndex >= _activeClip.Tracks.Count) continue;
+                var tr = _activeClip.Tracks[sub.ParentTrackIndex];
+                if (tr == null || !tr.Enabled || sub.SubClip == null) continue;
+
+                float localT = time - tr.Delay;
+                float subDur = sub.SubClip.TotalDuration;
+                if (localT < 0f)
+                {
+                    if (tr.ApplyStartStateOnInit)
+                    {
+                        float initT = tr.SubPlayReverse ? subDur : 0f;
+                        UIAnimationEvaluator.EvaluateClip(sub.SubClip, sub.Snapshot, initT, fireCallbacks: false);
+                    }
+                    continue;
+                }
+
+                float clamped = Mathf.Clamp(localT, 0f, subDur);
+                float evalT = tr.SubPlayReverse ? Mathf.Max(0f, subDur - clamped) : clamped;
+                UIAnimationEvaluator.EvaluateClip(sub.SubClip, sub.Snapshot, evalT, fireCallbacks: false);
+            }
+
             RepaintViews();
         }
 
@@ -170,7 +246,9 @@ namespace GameCore.UIAnimation.Editor
             if (!_isPlaying) return;
 
             double now = EditorApplication.timeSinceStartup;
-            float dt = Mathf.Clamp((float)(now - _lastEditorTime), 0f, 0.05f);
+            float dt = Mathf.Clamp((float)(now - _lastEditorTime), 0f, 0.05f)
+                       * Mathf.Max(0.05f, PreviewSpeed)
+                       * Mathf.Max(0.05f, _activeClip.PlaybackSpeed);
             _lastEditorTime = now;
 
             float total = _activeClip.TotalDuration;
@@ -185,16 +263,19 @@ namespace GameCore.UIAnimation.Editor
             bool movingBackward = _isReverse ^ _pingPongBackward;
             _currentTime += movingBackward ? -dt : dt;
 
+            bool effectiveLoop = LoopPreview || _activeClip.LoopMode != UILoopMode.None;
+            bool pingPong = _activeClip.LoopMode == UILoopMode.PingPong;
+
             if (!movingBackward && _currentTime >= total)
             {
-                if (_activeClip.LoopMode == UILoopMode.Restart)
-                {
-                    _currentTime %= total;
-                }
-                else if (_activeClip.LoopMode == UILoopMode.PingPong)
+                if (pingPong)
                 {
                     _currentTime = total;
                     _pingPongBackward = !_pingPongBackward;
+                }
+                else if (effectiveLoop)
+                {
+                    _currentTime %= total;
                 }
                 else
                 {
@@ -204,14 +285,14 @@ namespace GameCore.UIAnimation.Editor
             }
             else if (movingBackward && _currentTime <= 0f)
             {
-                if (_activeClip.LoopMode == UILoopMode.Restart)
-                {
-                    _currentTime = total;
-                }
-                else if (_activeClip.LoopMode == UILoopMode.PingPong)
+                if (pingPong)
                 {
                     _currentTime = 0f;
                     _pingPongBackward = !_pingPongBackward;
+                }
+                else if (effectiveLoop)
+                {
+                    _currentTime = total;
                 }
                 else
                 {
@@ -242,6 +323,7 @@ namespace GameCore.UIAnimation.Editor
 
         private static void OnSelectionChanged()
         {
+            if (KeepAliveAcrossSelection) return;
             if (!_hasSnapshot || _activeAnimator == null) return;
             if (Selection.activeGameObject != _activeAnimator.gameObject)
                 StopAndRestore();

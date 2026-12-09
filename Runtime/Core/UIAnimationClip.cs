@@ -19,6 +19,16 @@ namespace GameCore.UIAnimation
 
         public bool UseUnscaledTime = true;
 
+        [Min(0.05f)]
+        [Tooltip("Clip-level playback speed multiplier.")]
+        public float PlaybackSpeed = 1f;
+
+        [Tooltip("When true (default for Show/Hide), stops other running clips on the same UIAnimator. Set false for Additive Punch/Shake/Idle layers.")]
+        public bool StopOtherClips = true;
+
+        [Tooltip("Optional named clip to automatically start when this clip completes (e.g. 'Show' -> 'Idle').")]
+        public string NextClipOnComplete = string.Empty;
+
         [Tooltip("When enabled, automatically disables CanvasGroup raycasts/interaction while playing and sets InteractableAtEnd when finished.")]
         public bool ManageCanvasGroupInteraction = false;
 
@@ -56,6 +66,9 @@ namespace GameCore.UIAnimation
                 LoopMode = LoopMode,
                 LoopCount = LoopCount,
                 UseUnscaledTime = UseUnscaledTime,
+                PlaybackSpeed = PlaybackSpeed,
+                StopOtherClips = StopOtherClips,
+                NextClipOnComplete = NextClipOnComplete,
                 ManageCanvasGroupInteraction = ManageCanvasGroupInteraction,
                 InteractableAtEnd = InteractableAtEnd,
                 Tracks = new List<UIAnimationTrack>(Tracks != null ? Tracks.Count : 0),
@@ -81,6 +94,9 @@ namespace GameCore.UIAnimation
             LoopMode = source.LoopMode;
             LoopCount = source.LoopCount;
             UseUnscaledTime = source.UseUnscaledTime;
+            PlaybackSpeed = source.PlaybackSpeed;
+            StopOtherClips = source.StopOtherClips;
+            NextClipOnComplete = source.NextClipOnComplete;
             ManageCanvasGroupInteraction = source.ManageCanvasGroupInteraction;
             InteractableAtEnd = source.InteractableAtEnd;
 
@@ -93,6 +109,75 @@ namespace GameCore.UIAnimation
                 if (clearTargets) cloned.Target = null;
                 Tracks.Add(cloned);
             }
+        }
+
+        /// <summary>
+        /// Auto-generates a symmetric exit/Hide clip from this clip:
+        /// - Inverts track Delays (last-in becomes first-out cascading exit)
+        /// - Swaps From <-> To values
+        /// - Mirrors easing curves (OutBack -> InBack, OutCubic -> InCubic, Spring -> InBack)
+        /// - Optionally speeds up exit timing (e.g. 0.72x feels snappier than entrance in AAA UI)
+        /// </summary>
+        public UIAnimationClip CreateMirroredClip(string newName = "Hide", float durationScale = 0.72f, bool interactableAtEnd = false)
+        {
+            float scale = Mathf.Clamp(durationScale, 0.25f, 2f);
+            float total = TotalDuration;
+
+            var mirrored = new UIAnimationClip
+            {
+                Name = string.IsNullOrEmpty(newName) ? "Hide" : newName,
+                LoopMode = UILoopMode.None,
+                LoopCount = 0,
+                UseUnscaledTime = UseUnscaledTime,
+                PlaybackSpeed = PlaybackSpeed,
+                StopOtherClips = true,
+                NextClipOnComplete = string.Empty,
+                ManageCanvasGroupInteraction = true,
+                InteractableAtEnd = interactableAtEnd,
+                Tracks = new List<UIAnimationTrack>(Tracks != null ? Tracks.Count : 0),
+                OnStarted = new UnityEvent(),
+                OnCompleted = new UnityEvent()
+            };
+
+            if (Tracks == null) return mirrored;
+
+            for (int i = 0; i < Tracks.Count; i++)
+            {
+                var src = Tracks[i];
+                if (src == null || !src.Enabled) continue;
+
+                // Skip one-shot entrance-only accents like Punch/Shake/Callback/SFX on exit
+                if (src.Kind == UITrackKind.PunchScale
+                    || src.Kind == UITrackKind.ShakePosition
+                    || src.Kind == UITrackKind.CallbackEvent
+                    || src.Kind == UITrackKind.AudioSfx)
+                    continue;
+
+                var dst = src.Clone();
+                float invDelay = Mathf.Max(0f, total - src.EndTime) * scale;
+                dst.Delay = Mathf.Round(invDelay * 100f) * 0.01f;
+                dst.Duration = src.IsInstantCue ? 0f : Mathf.Max(0.05f, Mathf.Round(src.Duration * scale * 100f) * 0.01f);
+                dst.Ease = UIEase.Mirror(src.Ease);
+
+                // Swap From <-> To
+                (dst.FromVector, dst.ToVector) = (dst.ToVector, dst.FromVector);
+                (dst.FromFloat, dst.ToFloat) = (dst.ToFloat, dst.FromFloat);
+                (dst.FromColor, dst.ToColor) = (dst.ToColor, dst.FromColor);
+
+                if (dst.Kind == UITrackKind.SetActive)
+                {
+                    dst.SetActiveState = !src.SetActiveState;
+                    dst.SetInitialInverseActive = false;
+                }
+                else if (dst.Kind == UITrackKind.SubAnimator)
+                {
+                    dst.SubPlayReverse = !src.SubPlayReverse;
+                }
+
+                mirrored.Tracks.Add(dst);
+            }
+
+            return mirrored;
         }
     }
 }

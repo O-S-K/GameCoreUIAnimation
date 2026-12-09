@@ -45,6 +45,16 @@ namespace GameCore.UIAnimation
 
         public static int ActiveCount => _activeCount;
 
+        /// <summary>
+        /// Global speed multiplier for all UI animations (e.g. 2.0 for Fast UI setting, 0.25 for QA slow-mo).
+        /// </summary>
+        public static float GlobalSpeedMultiplier { get; set; } = 1f;
+
+        /// <summary>
+        /// Accessibility Reduced Motion mode: mutes Shake/Punch and speeds up transitions smoothly.
+        /// </summary>
+        public static bool ReducedMotion { get; set; } = false;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
@@ -52,6 +62,8 @@ namespace GameCore.UIAnimation
             _slots = new ActivePlayback[64];
             _activeCount = 0;
             _nextGeneration = 1;
+            GlobalSpeedMultiplier = 1f;
+            ReducedMotion = false;
             SnapshotPool.Clear();
             InlineClipPool.Clear();
         }
@@ -103,7 +115,8 @@ namespace GameCore.UIAnimation
 
                 if (slot.Paused) continue;
 
-                float dt = (slot.UseUnscaledTime ? unscaledDeltaTime : scaledDeltaTime) * slot.Speed;
+                float globalSpeed = Mathf.Max(0.01f, GlobalSpeedMultiplier) * (ReducedMotion ? 2.5f : 1f);
+                float dt = (slot.UseUnscaledTime ? unscaledDeltaTime : scaledDeltaTime) * slot.Speed * globalSpeed;
                 if (dt < 0f) dt = 0f;
 
                 slot.Elapsed += dt;
@@ -164,6 +177,8 @@ namespace GameCore.UIAnimation
 
             if (stopExistingForOwner)
                 StopAllForOwner(owner, restoreInitial: false);
+            else
+                StopClipForOwner(owner, clip, restoreInitial: false);
 
             int slotIdx = AllocateSlot();
             uint gen = ++_nextGeneration;
@@ -184,7 +199,7 @@ namespace GameCore.UIAnimation
             slot.Snapshot = snapshot;
             slot.Elapsed = 0f;
             slot.Duration = clip.TotalDuration;
-            slot.Speed = Mathf.Max(0.01f, speed);
+            slot.Speed = Mathf.Max(0.01f, speed * Mathf.Max(0.05f, clip.PlaybackSpeed));
             slot.LoopMode = clip.LoopMode;
             slot.RemainingLoops = clip.LoopMode == UILoopMode.None ? 0 : clip.LoopCount;
             slot.PingPongBackward = false;
@@ -320,6 +335,16 @@ namespace GameCore.UIAnimation
             }
         }
 
+        public static void StopClipForOwner(GameObject owner, UIAnimationClip clip, bool restoreInitial = false)
+        {
+            if (owner == null || clip == null || _activeCount == 0) return;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (_slots[i].Active && _slots[i].Owner == owner && _slots[i].Clip == clip)
+                    ReleaseSlot(i, restoreInitial, completeWaiter: true, invokeCompleted: false);
+            }
+        }
+
         public static void StopAll(bool restoreInitial = false)
         {
             if (_activeCount == 0) return;
@@ -397,10 +422,12 @@ namespace GameCore.UIAnimation
             ref var slot = ref _slots[index];
             if (!slot.Active) return;
 
+            var owner = slot.Owner;
             var clip = slot.Clip;
             var snapshot = slot.Snapshot;
             var waiter = slot.Waiter;
             bool wasInline = slot.IsPooledInlineClip;
+            bool wasReverse = slot.Reverse;
 
             slot.Active = false;
             slot.Owner = null;
@@ -420,7 +447,18 @@ namespace GameCore.UIAnimation
                 ReturnInlineClip(clip);
 
             if (invokeCompleted && !wasInline && clip != null)
+            {
                 clip.OnCompleted?.Invoke();
+
+                // Automatic Clip Chaining (e.g. "Show" -> "Idle") when playing forward
+                if (!wasReverse && !string.IsNullOrEmpty(clip.NextClipOnComplete) && owner != null && owner.activeInHierarchy)
+                {
+                    if (owner.TryGetComponent<UIAnimator>(out var anim) && anim.HasClip(clip.NextClipOnComplete))
+                    {
+                        anim.Play(clip.NextClipOnComplete);
+                    }
+                }
+            }
 
             if (completeWaiter && waiter != null)
                 waiter.TrySetResult();

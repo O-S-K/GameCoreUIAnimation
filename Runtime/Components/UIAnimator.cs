@@ -117,19 +117,30 @@ namespace GameCore.UIAnimation
         {
             var clip = GetClip(clipName);
             if (clip == null) return UIAnimationHandle.Invalid;
-            return PlayClip(clip, reverse, speed);
+            return PlayClip(clip, reverse, speed, stopExistingOverride: null);
         }
 
-        public UIAnimationHandle PlayClip(UIAnimationClip clip, bool reverse = false, float speed = 1f)
+        /// <summary>
+        /// Plays a clip without stopping other active clips on this UIAnimator (ideal for Punch/Shake over Idle).
+        /// </summary>
+        public UIAnimationHandle PlayAdditive(string clipName, bool reverse = false, float speed = 1f)
+        {
+            var clip = GetClip(clipName);
+            if (clip == null) return UIAnimationHandle.Invalid;
+            return PlayClip(clip, reverse, speed, stopExistingOverride: false);
+        }
+
+        public UIAnimationHandle PlayClip(UIAnimationClip clip, bool reverse = false, float speed = 1f, bool? stopExistingOverride = null)
         {
             if (clip == null) return UIAnimationHandle.Invalid;
             EnsureBaselineCaptured();
+            bool stopOthers = stopExistingOverride ?? clip.StopOtherClips;
             _currentHandle = UIAnimationRunner.PlayClip(
                 gameObject,
                 clip,
                 reverse: reverse,
                 speed: speed,
-                stopExistingForOwner: true,
+                stopExistingForOwner: stopOthers,
                 stopWhenOwnerDisabled: _stopOnDisable,
                 baselineSource: _authoredBaseline);
             return _currentHandle;
@@ -163,8 +174,7 @@ namespace GameCore.UIAnimation
 
         public void Stop(bool restoreInitialState = false)
         {
-            if (_currentHandle.IsAlive)
-                _currentHandle.Stop(restoreInitialState);
+            UIAnimationRunner.StopAllForOwner(gameObject, restoreInitialState);
             _currentHandle = UIAnimationHandle.Invalid;
         }
 

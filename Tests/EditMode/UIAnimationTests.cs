@@ -16,6 +16,12 @@ namespace GameCore.UIAnimation.Tests
         public void TearDown()
         {
             UIAnimatorPreviewController.StopAndRestore();
+            UIAnimatorPreviewController.SoloTrackIndex = -1;
+            UIAnimatorPreviewController.PreviewSpeed = 1f;
+            UIAnimatorPreviewController.LoopPreview = false;
+            UIAnimatorPreviewController.KeepAliveAcrossSelection = false;
+            UIAnimationRunner.GlobalSpeedMultiplier = 1f;
+            UIAnimationRunner.ReducedMotion = false;
             UIAnimationRunner.StopAll(restoreInitial: false);
 
             for (int i = 0; i < _created.Count; i++)
@@ -399,6 +405,212 @@ namespace GameCore.UIAnimation.Tests
                 Assert.AreEqual(0.8f, panelRt.localScale.x, 0.0001f, $"Cycle {cycle} Hide scale drifted!");
                 Assert.AreEqual(-35f, panelRt.anchoredPosition.y, 0.01f, $"Cycle {cycle} Hide pos drifted!");
             }
+        }
+
+        [Test]
+        public void SpringPhysics_UnderDampedOvershootsAndSettlesAtOne()
+        {
+            float start = UIEase.Evaluate(EaseType.Spring, 0f, springFrequency: 14f, springDamping: 0.4f);
+            float end = UIEase.Evaluate(EaseType.Spring, 1f, springFrequency: 14f, springDamping: 0.4f);
+            Assert.AreEqual(0f, start, 0.0001f);
+            Assert.AreEqual(1f, end, 0.0001f);
+
+            float maxPeak = 0f;
+            for (int i = 1; i < 40; i++)
+            {
+                float t = i / 40f;
+                float v = UIEase.Evaluate(EaseType.Spring, t, springFrequency: 14f, springDamping: 0.35f);
+                Assert.IsFalse(float.IsNaN(v) || float.IsInfinity(v));
+                if (v > maxPeak) maxPeak = v;
+            }
+            Assert.Greater(maxPeak, 1.05f, "Under-damped spring should organically overshoot 1.0.");
+        }
+
+        [Test]
+        public void CreateMirroredClip_InvertsDelaysSwapsValuesAndMirrorsEases()
+        {
+            var show = new UIAnimationClip { Name = "Show" };
+            show.Tracks.Add(new UIAnimationTrack
+            {
+                Kind = UITrackKind.CanvasGroupAlpha,
+                Delay = 0f,
+                Duration = 0.2f,
+                Ease = EaseType.OutQuad,
+                FromFloat = 0f,
+                ToFloat = 1f
+            });
+            show.Tracks.Add(new UIAnimationTrack
+            {
+                Kind = UITrackKind.LocalScale,
+                Delay = 0.2f,
+                Duration = 0.3f,
+                Ease = EaseType.OutBack,
+                FromVector = new Vector3(0.7f, 0.7f, 1f),
+                ToVector = Vector3.one
+            });
+
+            var hide = show.CreateMirroredClip("Hide", durationScale: 0.5f, interactableAtEnd: false);
+            Assert.AreEqual("Hide", hide.Name);
+            Assert.IsFalse(hide.InteractableAtEnd);
+            Assert.AreEqual(2, hide.Tracks.Count);
+
+            // Track 1 (ended at 0.5s in Show) should now start FIRST at 0.0s in Hide
+            Assert.AreEqual(0f, hide.Tracks[1].Delay, 0.01f);
+            Assert.AreEqual(EaseType.InBack, hide.Tracks[1].Ease);
+            Assert.AreEqual(Vector3.one, hide.Tracks[1].FromVector);
+            Assert.AreEqual(new Vector3(0.7f, 0.7f, 1f), hide.Tracks[1].ToVector);
+
+            // Track 0 (ended at 0.2s in Show, 0.3s before end) should start at 0.3 * 0.5 = 0.15s
+            Assert.AreEqual(0.15f, hide.Tracks[0].Delay, 0.01f);
+            Assert.AreEqual(EaseType.InQuad, hide.Tracks[0].Ease);
+            Assert.AreEqual(1f, hide.Tracks[0].FromFloat, 0.001f);
+            Assert.AreEqual(0f, hide.Tracks[0].ToFloat, 0.001f);
+        }
+
+        [Test]
+        public void AdditivePlayback_AndClipChaining_WorkSimultaneouslyWithoutKillingIdle()
+        {
+            var go = CreateUIObject("ChainedButton");
+            go.AddComponent<CanvasGroup>();
+            var anim = go.AddComponent<UIAnimator>();
+            anim.Clips.Clear();
+
+            var show = UIAnimationBuiltInPresets.CreatePreset(UIBuiltInPresetKind.FadeIn, "Show");
+            show.NextClipOnComplete = "Idle";
+
+            var idle = UIAnimationBuiltInPresets.CreatePreset(UIBuiltInPresetKind.PulseLoop, "Idle");
+            var punch = UIAnimationBuiltInPresets.CreatePreset(UIBuiltInPresetKind.PunchScale, "Punch");
+            punch.StopOtherClips = false;
+
+            anim.Clips.Add(show);
+            anim.Clips.Add(idle);
+            anim.Clips.Add(punch);
+
+            anim.Play("Show");
+            Assert.AreEqual(1, UIAnimationRunner.ActiveCount);
+
+            // Finish Show -> automatically chains into infinite Idle!
+            UIAnimationRunner.Tick(0.5f, 0.5f);
+            Assert.AreEqual(1, UIAnimationRunner.ActiveCount, "Idle should have auto-chained on Show completion.");
+
+            // Play additive Punch -> both Idle AND Punch run concurrently!
+            anim.PlayAdditive("Punch");
+            Assert.AreEqual(2, UIAnimationRunner.ActiveCount, "Additive Punch must not kill running Idle loop.");
+
+            // Punch finishes while Idle stays alive
+            UIAnimationRunner.Tick(0.4f, 0.4f);
+            Assert.AreEqual(1, UIAnimationRunner.ActiveCount);
+        }
+
+        [Test]
+        public void SetActiveTrack_AndSoloPreview_RestoreOriginalActiveStateCleanly()
+        {
+            var root = CreateUIObject("PopupWithSparkle");
+            var sparkle = CreateUIObject("Sparkle", root.transform);
+            sparkle.SetActive(false);
+
+            var anim = root.AddComponent<UIAnimator>();
+            anim.Clips.Clear();
+            var show = new UIAnimationClip { Name = "Show" };
+            show.Tracks.Add(new UIAnimationTrack { Kind = UITrackKind.LocalScale, Duration = 0.3f, FromVector = Vector3.zero, ToVector = Vector3.one, ValueMode = UIValueMode.Absolute });
+            show.Tracks.Add(new UIAnimationTrack { Target = sparkle, Kind = UITrackKind.SetActive, Delay = 0.15f, SetActiveState = true, SetInitialInverseActive = true });
+            anim.Clips.Add(show);
+
+            // Scrub before delay -> sparkle remains inactive
+            UIAnimatorPreviewController.Scrub(anim, show, 0.05f);
+            Assert.IsFalse(sparkle.activeSelf);
+
+            // Scrub past delay -> sparkle activates
+            UIAnimatorPreviewController.Scrub(anim, show, 0.20f);
+            Assert.IsTrue(sparkle.activeSelf);
+
+            // Solo track 0 -> track 1 (SetActive) is isolated out so sparkle stays in baseline (false)
+            UIAnimatorPreviewController.SoloTrackIndex = 0;
+            UIAnimatorPreviewController.Scrub(anim, show, 0.20f);
+            Assert.IsFalse(sparkle.activeSelf);
+
+            // Stop & restore -> exact original state
+            UIAnimatorPreviewController.StopAndRestore();
+            Assert.IsFalse(sparkle.activeSelf);
+            Assert.AreEqual(Vector3.one, root.transform.localScale);
+        }
+
+        [Test]
+        public void SubAnimatorTrack_TriggersChildAndRestoresInEditModePreview()
+        {
+            var parent = CreateUIObject("ParentScreen");
+            var child = CreateUIObject("ChildWidget", parent.transform);
+            var childRt = child.GetComponent<RectTransform>();
+            childRt.localScale = Vector3.one;
+
+            var childAnim = child.AddComponent<UIAnimator>();
+            childAnim.Clips.Clear();
+            childAnim.Clips.Add(new UIAnimationClip
+            {
+                Name = "Show",
+                Tracks =
+                {
+                    new UIAnimationTrack
+                    {
+                        Kind = UITrackKind.LocalScale,
+                        ValueMode = UIValueMode.Absolute,
+                        FromVector = Vector3.zero,
+                        ToVector = Vector3.one * 2f,
+                        Duration = 0.2f,
+                        Ease = EaseType.Linear
+                    }
+                }
+            });
+
+            var parentAnim = parent.AddComponent<UIAnimator>();
+            parentAnim.Clips.Clear();
+            var parentShow = new UIAnimationClip { Name = "Show" };
+            parentShow.Tracks.Add(new UIAnimationTrack
+            {
+                Kind = UITrackKind.SubAnimator,
+                SubAnimator = childAnim,
+                SubClipName = "Show",
+                Delay = 0.1f,
+                ApplyStartStateOnInit = true
+            });
+            parentAnim.Clips.Add(parentShow);
+
+            Assert.AreEqual(0.3f, parentShow.TotalDuration, 0.001f);
+
+            // EditMode scrub at 0.2s -> 0.1s into child's 0.2s clip -> scale = 1.0 (halfway from 0 to 2)
+            UIAnimatorPreviewController.Scrub(parentAnim, parentShow, 0.2f);
+            Assert.AreEqual(1f, childRt.localScale.x, 0.02f);
+
+            // Stop & restore -> child returns to exact baseline scale 1.0
+            UIAnimatorPreviewController.StopAndRestore();
+            Assert.AreEqual(Vector3.one, childRt.localScale);
+        }
+
+        [Test]
+        public void GlobalSpeedMultiplier_AcceleratesPlaybackDeterministically()
+        {
+            var go = CreateUIObject("SpeedTarget");
+            var rt = go.GetComponent<RectTransform>();
+
+            var clip = new UIAnimationClip { Name = "Scale" };
+            clip.Tracks.Add(new UIAnimationTrack
+            {
+                Kind = UITrackKind.LocalScale,
+                ValueMode = UIValueMode.Absolute,
+                FromVector = Vector3.zero,
+                ToVector = Vector3.one,
+                Duration = 1f,
+                Ease = EaseType.Linear
+            });
+
+            UIAnimationRunner.GlobalSpeedMultiplier = 2f;
+            var handle = UIAnimationRunner.PlayClip(go, clip);
+            UIAnimationRunner.Tick(0.25f, 0.25f);
+            Assert.AreEqual(0.5f, rt.localScale.x, 0.01f);
+
+            UIAnimationRunner.Tick(0.3f, 0.3f);
+            Assert.IsFalse(handle.IsAlive);
+            Assert.AreEqual(1f, rt.localScale.x, 0.001f);
         }
     }
 }

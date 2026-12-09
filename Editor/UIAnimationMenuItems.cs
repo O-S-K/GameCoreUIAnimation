@@ -5,6 +5,15 @@ namespace GameCore.UIAnimation.Editor
 {
     public static class UIAnimationMenuItems
     {
+        [MenuItem("GameCore/UI Animation/Open Preset Library Browser", false, 291)]
+        public static void OpenPresetBrowser()
+        {
+            var go = Selection.activeGameObject;
+            var anim = go != null ? go.GetComponent<UIAnimator>() : null;
+            var clip = anim != null && anim.Clips.Count > 0 ? anim.Clips[0] : null;
+            UIAnimationPresetBrowserWindow.Open(anim, clip);
+        }
+
         [MenuItem("GameCore/UI Animation/Add UIAnimator to Selected", false, 300)]
         public static void AddUIAnimatorToSelected()
         {

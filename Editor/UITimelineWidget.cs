@@ -5,9 +5,13 @@ using UnityEngine;
 namespace GameCore.UIAnimation.Editor
 {
     /// <summary>
-    /// Interactive Visual Mini-Timeline rendered directly inside the UIAnimator Inspector.
-    /// Supports direct track selection, bar drag (Delay), right-edge drag (Duration),
-    /// ruler scrubbing (EditMode Playhead), and inline Performance Guard indicators.
+    /// Interactive Visual Mini-Timeline v2 rendered in both UIAnimatorEditor and UIAnimationTimelineWindow.
+    /// Features:
+    /// - Inline Ease Curve overlay rendered directly inside every colored track bar
+    /// - Direct drag-to-shift Delay (snaps to 0.02s, hold Shift for free drag) & right-edge drag-to-resize Duration
+    /// - Solo ('S') track isolation, Enable toggle, ▲▼ Track Reorder, and Timeline Zoom
+    /// - Distinct visual markers for Callback (◆), AudioSfx (♪), SubAnimator (◈), SetActive (⏻), MaterialFloat (✦)
+    /// - Click/drag Ruler Playhead scrubbing + inline Performance Guard indicators
     /// </summary>
     public sealed class UITimelineWidget
     {
@@ -19,9 +23,8 @@ namespace GameCore.UIAnimation.Editor
             ResizeDuration
         }
 
-        private const float GutterWidth = 148f;
-        private const float RulerHeight = 20f;
-        private const float RowHeight = 24f;
+        private const float RulerHeight = 22f;
+        private const float RowHeight = 26f;
         private const float ResizeHandleWidth = 7f;
         private const float MinDisplayDuration = 0.5f;
 
@@ -32,92 +35,97 @@ namespace GameCore.UIAnimation.Editor
         private float _dragInitialDuration;
         private bool _recordedUndoForDrag;
 
+        public float Zoom { get; set; } = 1f;
+        public float GutterWidth { get; set; } = 192f;
+
         public void Draw(
             UIAnimator animator,
             UIAnimationClip clip,
             ref int selectedTrackIndex,
             Action<float> onScrubTime,
-            Action onModified)
+            Action onModified,
+            float minHeight = 0f)
         {
             if (animator == null || clip == null) return;
 
             int trackCount = clip.Tracks != null ? clip.Tracks.Count : 0;
             float totalDuration = clip.TotalDuration;
-            float viewDuration = Mathf.Max(MinDisplayDuration, totalDuration * 1.15f);
-            // Snap viewDuration upward cleanly
-            viewDuration = Mathf.Ceil(viewDuration * 4f) * 0.25f;
+            float baseView = Mathf.Max(MinDisplayDuration, totalDuration * 1.15f);
+            baseView = Mathf.Ceil(baseView * 4f) * 0.25f;
+            float viewDuration = Mathf.Max(0.25f, baseView / Mathf.Clamp(Zoom, 0.5f, 4f));
 
-            float bodyHeight = Mathf.Max(RowHeight * 1.5f, trackCount * RowHeight + 6f);
+            float bodyHeight = Mathf.Max(Mathf.Max(RowHeight * 1.6f, minHeight - RulerHeight), trackCount * RowHeight + 8f);
             float totalHeight = RulerHeight + bodyHeight + 2f;
 
             Rect container = GUILayoutUtility.GetRect(0f, totalHeight, GUILayout.ExpandWidth(true));
-            if (container.width < GutterWidth + 40f) return;
+            float gutterW = Mathf.Min(GutterWidth, container.width * 0.48f);
+            if (container.width < gutterW + 40f) return;
 
-            Rect rulerLeft = new Rect(container.x, container.y, GutterWidth, RulerHeight);
-            Rect rulerRight = new Rect(container.x + GutterWidth, container.y, container.width - GutterWidth, RulerHeight);
-            Rect timelineArea = new Rect(container.x + GutterWidth, container.y + RulerHeight, container.width - GutterWidth, bodyHeight);
+            Rect rulerLeft = new Rect(container.x, container.y, gutterW, RulerHeight);
+            Rect rulerRight = new Rect(container.x + gutterW, container.y, container.width - gutterW, RulerHeight);
+            Rect timelineArea = new Rect(container.x + gutterW, container.y + RulerHeight, container.width - gutterW, bodyHeight);
 
             Event e = Event.current;
 
-            // Background
             if (e.type == EventType.Repaint)
             {
-                EditorGUI.DrawRect(container, new Color(0.11f, 0.12f, 0.14f, 1f));
-                EditorGUI.DrawRect(new Rect(container.x, container.y, container.width, RulerHeight), new Color(0.15f, 0.16f, 0.19f, 1f));
-                EditorGUI.DrawRect(new Rect(container.x + GutterWidth - 1f, container.y, 1f, container.height), new Color(1f, 1f, 1f, 0.10f));
+                EditorGUI.DrawRect(container, new Color(0.105f, 0.115f, 0.135f, 1f));
+                EditorGUI.DrawRect(new Rect(container.x, container.y, container.width, RulerHeight), new Color(0.15f, 0.165f, 0.195f, 1f));
+                EditorGUI.DrawRect(new Rect(container.x + gutterW - 1f, container.y, 1f, container.height), new Color(1f, 1f, 1f, 0.10f));
                 EditorGUI.DrawRect(new Rect(container.x, container.y + RulerHeight - 1f, container.width, 1f), new Color(1f, 1f, 1f, 0.10f));
 
-                // Left header label
                 var hdrStyle = new GUIStyle(EditorStyles.miniBoldLabel)
                 {
-                    normal = { textColor = new Color(0.68f, 0.72f, 0.78f, 1f) },
+                    normal = { textColor = new Color(0.70f, 0.75f, 0.82f, 1f) },
                     alignment = TextAnchor.MiddleLeft
                 };
+                string soloTag = UIAnimatorPreviewController.SoloTrackIndex >= 0 ? "  [SOLO]" : "";
                 GUI.Label(new Rect(rulerLeft.x + 8f, rulerLeft.y, rulerLeft.width - 12f, rulerLeft.height),
-                    $"TRACKS ({trackCount})", hdrStyle);
+                    $"TRACKS ({trackCount}){soloTag}", hdrStyle);
 
                 DrawRulerTicks(rulerRight, timelineArea, viewDuration, totalDuration);
             }
 
-            // Ruler scrubbing input
             HandleRulerInput(e, rulerRight, viewDuration, totalDuration, onScrubTime);
 
-            // Track rows
             if (trackCount == 0)
             {
                 if (e.type == EventType.Repaint)
                 {
-                    var emptyStyle = new GUIStyle(EditorStyles.centeredGreyMiniLabel)
-                    {
-                        alignment = TextAnchor.MiddleCenter
-                    };
+                    var emptyStyle = new GUIStyle(EditorStyles.centeredGreyMiniLabel) { alignment = TextAnchor.MiddleCenter };
                     GUI.Label(new Rect(container.x, container.y + RulerHeight, container.width, bodyHeight),
-                        "No tracks yet — click '+ Add Track' or '⚡ Apply Preset' below.", emptyStyle);
+                        "No tracks yet — click '+ Add Track', '⚡ Preset', or 'Stagger Children'.", emptyStyle);
                 }
             }
             else
             {
+                int soloIdx = UIAnimatorPreviewController.SoloTrackIndex;
+                int swapFrom = -1;
+                int swapTo = -1;
+
                 for (int i = 0; i < trackCount; i++)
                 {
                     UIAnimationTrack track = clip.Tracks[i];
                     if (track == null) continue;
 
-                    Rect rowRect = new Rect(container.x, container.y + RulerHeight + 3f + i * RowHeight, container.width, RowHeight);
-                    Rect gutterRect = new Rect(rowRect.x, rowRect.y, GutterWidth - 1f, rowRect.height);
+                    Rect rowRect = new Rect(container.x, container.y + RulerHeight + 4f + i * RowHeight, container.width, RowHeight);
+                    Rect gutterRect = new Rect(rowRect.x, rowRect.y, gutterW - 1f, rowRect.height);
                     Rect laneRect = new Rect(timelineArea.x, rowRect.y, timelineArea.width, rowRect.height);
 
                     bool isSelected = i == selectedTrackIndex;
+                    bool isSoloed = soloIdx == i;
+                    bool isDimmedBySolo = soloIdx >= 0 && !isSoloed;
 
                     if (e.type == EventType.Repaint)
                     {
                         Color rowBg = isSelected
-                            ? new Color(0.20f, 0.30f, 0.44f, 0.55f)
-                            : (i % 2 == 0 ? new Color(1f, 1f, 1f, 0.02f) : Color.clear);
+                            ? new Color(0.20f, 0.32f, 0.48f, 0.60f)
+                            : (i % 2 == 0 ? new Color(1f, 1f, 1f, 0.025f) : Color.clear);
                         if (rowBg.a > 0f) EditorGUI.DrawRect(rowRect, rowBg);
                     }
 
-                    // Enable checkbox in gutter
-                    Rect toggleRect = new Rect(gutterRect.x + 6f, gutterRect.y + 4f, 16f, 16f);
+                    // 1. Enable toggle
+                    Rect toggleRect = new Rect(gutterRect.x + 5f, gutterRect.y + 5f, 15f, 15f);
                     EditorGUI.BeginChangeCheck();
                     bool nextEnabled = EditorGUI.Toggle(toggleRect, track.Enabled);
                     if (EditorGUI.EndChangeCheck())
@@ -127,19 +135,48 @@ namespace GameCore.UIAnimation.Editor
                         onModified?.Invoke();
                     }
 
-                    Color trackColor = GetTrackColor(track.Kind);
-                    if (!track.Enabled) trackColor.a = 0.35f;
+                    // 2. Solo ('S') button
+                    Rect soloRect = new Rect(gutterRect.x + 22f, gutterRect.y + 4f, 17f, 17f);
+                    Color prevBg = GUI.backgroundColor;
+                    GUI.backgroundColor = isSoloed ? new Color(1f, 0.72f, 0.18f, 1f) : new Color(0.55f, 0.58f, 0.64f, 0.8f);
+                    if (GUI.Button(soloRect, new GUIContent("S", "Solo this track during EditMode preview"), EditorStyles.miniButton))
+                    {
+                        UIAnimatorPreviewController.SoloTrackIndex = isSoloed ? -1 : i;
+                        UIAnimatorPreviewController.ReEvaluateIfActive(animator, clip);
+                    }
+                    GUI.backgroundColor = prevBg;
 
-                    // Performance indicator
+                    // 3. Reorder ▲▼ buttons (right side of gutter)
+                    Rect upRect = new Rect(gutterRect.xMax - 33f, gutterRect.y + 4f, 15f, 17f);
+                    Rect downRect = new Rect(gutterRect.xMax - 17f, gutterRect.y + 4f, 15f, 17f);
+                    using (new EditorGUI.DisabledScope(i == 0))
+                    {
+                        if (GUI.Button(upRect, "▲", EditorStyles.miniButtonLeft))
+                        {
+                            swapFrom = i;
+                            swapTo = i - 1;
+                        }
+                    }
+                    using (new EditorGUI.DisabledScope(i == trackCount - 1))
+                    {
+                        if (GUI.Button(downRect, "▼", EditorStyles.miniButtonRight))
+                        {
+                            swapFrom = i;
+                            swapTo = i + 1;
+                        }
+                    }
+
+                    Color trackColor = GetTrackColor(track.Kind);
+                    if (!track.Enabled || isDimmedBySolo) trackColor.a = 0.28f;
+
                     UIPerfRating perf = track.EvaluatePerformanceRisk(animator.gameObject, out string perfReason);
 
                     if (e.type == EventType.Repaint)
                     {
-                        // Kind color pill
-                        EditorGUI.DrawRect(new Rect(gutterRect.x + 25f, gutterRect.y + 6f, 4f, gutterRect.height - 12f), trackColor);
+                        EditorGUI.DrawRect(new Rect(gutterRect.x + 42f, gutterRect.y + 6f, 4f, gutterRect.height - 12f), trackColor);
 
-                        float warnReserve = perf == UIPerfRating.LayoutRebuildRisk ? 18f : 4f;
-                        Rect lblRect = new Rect(gutterRect.x + 33f, gutterRect.y, gutterRect.width - 36f - warnReserve, gutterRect.height);
+                        float warnReserve = perf == UIPerfRating.LayoutRebuildRisk ? 16f : 0f;
+                        Rect lblRect = new Rect(gutterRect.x + 49f, gutterRect.y, Mathf.Max(20f, gutterRect.width - 86f - warnReserve), gutterRect.height);
                         var lblStyle = new GUIStyle(EditorStyles.miniLabel)
                         {
                             alignment = TextAnchor.MiddleLeft,
@@ -147,16 +184,16 @@ namespace GameCore.UIAnimation.Editor
                             fontStyle = isSelected ? FontStyle.Bold : FontStyle.Normal,
                             normal =
                             {
-                                textColor = track.Enabled
-                                    ? (isSelected ? Color.white : new Color(0.84f, 0.87f, 0.91f, 1f))
-                                    : new Color(0.50f, 0.53f, 0.58f, 1f)
+                                textColor = (track.Enabled && !isDimmedBySolo)
+                                    ? (isSelected ? Color.white : new Color(0.85f, 0.88f, 0.92f, 1f))
+                                    : new Color(0.46f, 0.49f, 0.54f, 1f)
                             }
                         };
-                        GUI.Label(lblRect, track.GetDisplayLabel(animator.gameObject), lblStyle);
+                        GUI.Label(lblRect, GetTrackPrefixIcon(track.Kind) + track.GetDisplayLabel(animator.gameObject), lblStyle);
 
                         if (perf == UIPerfRating.LayoutRebuildRisk)
                         {
-                            Rect warnRect = new Rect(gutterRect.xMax - 18f, gutterRect.y + 3f, 16f, 16f);
+                            Rect warnRect = new Rect(upRect.x - 16f, gutterRect.y + 4f, 15f, 16f);
                             var warnStyle = new GUIStyle(EditorStyles.miniBoldLabel)
                             {
                                 alignment = TextAnchor.MiddleCenter,
@@ -166,8 +203,13 @@ namespace GameCore.UIAnimation.Editor
                         }
                     }
 
-                    // Click gutter to select track
-                    if (e.type == EventType.MouseDown && e.button == 0 && gutterRect.Contains(e.mousePosition) && !toggleRect.Contains(e.mousePosition))
+                    // Click gutter body to select track
+                    if (e.type == EventType.MouseDown && e.button == 0
+                        && gutterRect.Contains(e.mousePosition)
+                        && !toggleRect.Contains(e.mousePosition)
+                        && !soloRect.Contains(e.mousePosition)
+                        && !upRect.Contains(e.mousePosition)
+                        && !downRect.Contains(e.mousePosition))
                     {
                         selectedTrackIndex = i;
                         GUI.FocusControl(null);
@@ -176,14 +218,16 @@ namespace GameCore.UIAnimation.Editor
 
                     // Compute track bar rect
                     float xStart = TimeToX(track.Delay, laneRect, viewDuration);
-                    float xEnd = track.Kind == UITrackKind.CallbackEvent
-                        ? xStart + 10f
-                        : Mathf.Max(xStart + 8f, TimeToX(track.Delay + track.Duration, laneRect, viewDuration));
+                    float endT = track.EndTime;
+                    float xEnd = track.IsInstantCue
+                        ? xStart + 14f
+                        : Mathf.Max(xStart + 10f, TimeToX(endT, laneRect, viewDuration));
 
                     Rect barRect = new Rect(xStart, laneRect.y + 3f, xEnd - xStart, laneRect.height - 6f);
+                    bool resizable = !track.IsInstantCue && track.Kind != UITrackKind.SubAnimator;
                     Rect resizeRect = new Rect(barRect.xMax - ResizeHandleWidth, barRect.y, ResizeHandleWidth + 3f, barRect.height);
 
-                    if (track.Kind != UITrackKind.CallbackEvent)
+                    if (resizable)
                     {
                         EditorGUIUtility.AddCursorRect(resizeRect, MouseCursor.ResizeHorizontal);
                         EditorGUIUtility.AddCursorRect(new Rect(barRect.x, barRect.y, Mathf.Max(0f, barRect.width - ResizeHandleWidth), barRect.height), MouseCursor.MoveArrow);
@@ -198,8 +242,7 @@ namespace GameCore.UIAnimation.Editor
                         DrawTrackBar(barRect, track, trackColor, isSelected);
                     }
 
-                    // Mouse interaction on track bar
-                    if (e.type == EventType.MouseDown && e.button == 0 && (barRect.Contains(e.mousePosition) || resizeRect.Contains(e.mousePosition)))
+                    if (e.type == EventType.MouseDown && e.button == 0 && (barRect.Contains(e.mousePosition) || (resizable && resizeRect.Contains(e.mousePosition))))
                     {
                         selectedTrackIndex = i;
                         _dragTrackIndex = i;
@@ -207,16 +250,27 @@ namespace GameCore.UIAnimation.Editor
                         _dragInitialDelay = track.Delay;
                         _dragInitialDuration = track.Duration;
                         _recordedUndoForDrag = false;
-                        _dragMode = (track.Kind != UITrackKind.CallbackEvent && resizeRect.Contains(e.mousePosition))
+                        _dragMode = (resizable && resizeRect.Contains(e.mousePosition))
                             ? DragMode.ResizeDuration
                             : DragMode.MoveDelay;
                         GUI.FocusControl(null);
                         e.Use();
                     }
                 }
+
+                // Apply deferred swap safely outside iteration
+                if (swapFrom >= 0 && swapTo >= 0)
+                {
+                    Undo.RecordObject(animator, "Reorder UI Animation Track");
+                    (clip.Tracks[swapFrom], clip.Tracks[swapTo]) = (clip.Tracks[swapTo], clip.Tracks[swapFrom]);
+                    if (selectedTrackIndex == swapFrom) selectedTrackIndex = swapTo;
+                    else if (selectedTrackIndex == swapTo) selectedTrackIndex = swapFrom;
+                    if (UIAnimatorPreviewController.SoloTrackIndex == swapFrom) UIAnimatorPreviewController.SoloTrackIndex = swapTo;
+                    else if (UIAnimatorPreviewController.SoloTrackIndex == swapTo) UIAnimatorPreviewController.SoloTrackIndex = swapFrom;
+                    onModified?.Invoke();
+                }
             }
 
-            // Handle active drag across timeline
             HandleTrackDrag(e, animator, clip, timelineArea, viewDuration, onModified);
 
             // Playhead vertical line
@@ -226,17 +280,11 @@ namespace GameCore.UIAnimation.Editor
                 float playTime = previewing ? UIAnimatorPreviewController.GetCurrentTime(animator) : 0f;
                 float px = TimeToX(playTime, timelineArea, viewDuration);
 
-                Color playheadColor = previewing
-                    ? new Color(1f, 0.34f, 0.34f, 1f)
-                    : new Color(1f, 1f, 1f, 0.25f);
-
+                Color playheadColor = previewing ? new Color(1f, 0.32f, 0.32f, 1f) : new Color(1f, 1f, 1f, 0.22f);
                 EditorGUI.DrawRect(new Rect(px - 0.75f, container.y, 1.5f, container.height), playheadColor);
                 if (previewing)
-                {
-                    EditorGUI.DrawRect(new Rect(px - 4f, container.y + 1f, 8f, 7f), playheadColor);
-                }
+                    EditorGUI.DrawRect(new Rect(px - 4.5f, container.y + 1f, 9f, 7f), playheadColor);
 
-                // Outer subtle border
                 Color border = new Color(1f, 1f, 1f, 0.14f);
                 EditorGUI.DrawRect(new Rect(container.x, container.y, container.width, 1f), border);
                 EditorGUI.DrawRect(new Rect(container.x, container.yMax - 1f, container.width, 1f), border);
@@ -298,15 +346,18 @@ namespace GameCore.UIAnimation.Editor
                     _recordedUndoForDrag = true;
                 }
 
+                // Snap to 0.02s by default; hold Shift for fine 0.005s precision
+                float snap = e.shift ? 0.005f : 0.02f;
+
                 if (_dragMode == DragMode.MoveDelay)
                 {
                     float next = Mathf.Max(0f, _dragInitialDelay + deltaTime);
-                    track.Delay = Mathf.Round(next * 100f) * 0.01f;
+                    track.Delay = Mathf.Round(next / snap) * snap;
                 }
                 else
                 {
                     float next = Mathf.Max(0.02f, _dragInitialDuration + deltaTime);
-                    track.Duration = Mathf.Round(next * 100f) * 0.01f;
+                    track.Duration = Mathf.Round(next / snap) * snap;
                 }
 
                 onModified?.Invoke();
@@ -323,11 +374,11 @@ namespace GameCore.UIAnimation.Editor
 
         private static void DrawRulerTicks(Rect rulerRect, Rect timelineArea, float viewDuration, float totalDuration)
         {
-            float step = viewDuration <= 0.75f ? 0.1f : (viewDuration <= 2.0f ? 0.25f : 0.5f);
+            float step = viewDuration <= 0.6f ? 0.1f : (viewDuration <= 1.8f ? 0.25f : 0.5f);
             var tickStyle = new GUIStyle(EditorStyles.miniLabel)
             {
                 fontSize = 9,
-                normal = { textColor = new Color(0.60f, 0.64f, 0.70f, 1f) }
+                normal = { textColor = new Color(0.62f, 0.67f, 0.74f, 1f) }
             };
 
             for (float t = 0f; t <= viewDuration + 0.0001f; t += step)
@@ -335,64 +386,94 @@ namespace GameCore.UIAnimation.Editor
                 float x = TimeToX(t, rulerRect, viewDuration);
                 if (x > rulerRect.xMax - 2f) break;
 
-                EditorGUI.DrawRect(new Rect(x, rulerRect.yMax - 6f, 1f, 6f), new Color(1f, 1f, 1f, 0.22f));
+                EditorGUI.DrawRect(new Rect(x, rulerRect.yMax - 6f, 1f, 6f), new Color(1f, 1f, 1f, 0.24f));
                 EditorGUI.DrawRect(new Rect(x, timelineArea.y, 1f, timelineArea.height), new Color(1f, 1f, 1f, 0.05f));
-                GUI.Label(new Rect(x + 2f, rulerRect.y + 1f, 36f, 14f), $"{t:0.##}s", tickStyle);
+                GUI.Label(new Rect(x + 2f, rulerRect.y + 2f, 38f, 14f), $"{t:0.##}s", tickStyle);
             }
 
-            // Total duration marker line
             if (totalDuration > 0.001f)
             {
                 float endX = TimeToX(totalDuration, rulerRect, viewDuration);
-                EditorGUI.DrawRect(new Rect(endX, timelineArea.y, 1f, timelineArea.height), new Color(0.35f, 0.78f, 1f, 0.35f));
+                if (endX <= rulerRect.xMax)
+                    EditorGUI.DrawRect(new Rect(endX, timelineArea.y, 1f, timelineArea.height), new Color(0.35f, 0.80f, 1f, 0.40f));
             }
         }
 
         private static void DrawTrackBar(Rect barRect, UIAnimationTrack track, Color baseColor, bool selected)
         {
-            if (track.Kind == UITrackKind.CallbackEvent)
+            if (track.IsInstantCue)
             {
-                // Draw marker pill
-                Rect marker = new Rect(barRect.x, barRect.y + 2f, 10f, barRect.height - 4f);
-                EditorGUI.DrawRect(marker, baseColor);
-                if (selected)
+                Rect marker = new Rect(barRect.x, barRect.y + 1f, 16f, barRect.height - 2f);
+                EditorGUI.DrawRect(marker, selected ? Color.Lerp(baseColor, Color.white, 0.2f) : baseColor);
+                var iconStyle = new GUIStyle(EditorStyles.miniBoldLabel)
                 {
-                    EditorGUI.DrawRect(new Rect(marker.x - 1f, marker.y - 1f, marker.width + 2f, 1f), Color.white);
-                    EditorGUI.DrawRect(new Rect(marker.x - 1f, marker.yMax, marker.width + 2f, 1f), Color.white);
-                }
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 10,
+                    normal = { textColor = new Color(0.06f, 0.08f, 0.12f, 1f) }
+                };
+                string glyph = track.Kind == UITrackKind.AudioSfx ? "♪" : (track.Kind == UITrackKind.SetActive ? "⏻" : "◆");
+                GUI.Label(marker, glyph, iconStyle);
+                if (selected) DrawSelectionOutline(marker);
                 return;
             }
 
-            Color fill = selected ? Color.Lerp(baseColor, Color.white, 0.16f) : baseColor;
+            Color fill = selected ? Color.Lerp(baseColor, Color.white, 0.14f) : baseColor;
             EditorGUI.DrawRect(barRect, fill);
 
-            // Subtle top highlight & right resize handle
-            EditorGUI.DrawRect(new Rect(barRect.x, barRect.y, barRect.width, 1.5f), new Color(1f, 1f, 1f, 0.25f));
-            EditorGUI.DrawRect(new Rect(barRect.xMax - 3f, barRect.y + 2f, 2f, barRect.height - 4f), new Color(1f, 1f, 1f, 0.45f));
+            // Live Easing Curve Overlay drawn INSIDE the bar!
+            UIEaseCurveDrawer.DrawInlineBarCurve(barRect, track);
 
-            if (selected)
-            {
-                Color sel = Color.white;
-                EditorGUI.DrawRect(new Rect(barRect.x, barRect.y, barRect.width, 1f), sel);
-                EditorGUI.DrawRect(new Rect(barRect.x, barRect.yMax - 1f, barRect.width, 1f), sel);
-                EditorGUI.DrawRect(new Rect(barRect.x, barRect.y, 1f, barRect.height), sel);
-                EditorGUI.DrawRect(new Rect(barRect.xMax - 1f, barRect.y, 1f, barRect.height), sel);
-            }
+            EditorGUI.DrawRect(new Rect(barRect.x, barRect.y, barRect.width, 1.5f), new Color(1f, 1f, 1f, 0.26f));
+            if (track.Kind != UITrackKind.SubAnimator)
+                EditorGUI.DrawRect(new Rect(barRect.xMax - 3f, barRect.y + 2f, 2f, barRect.height - 4f), new Color(1f, 1f, 1f, 0.48f));
+
+            if (selected) DrawSelectionOutline(barRect);
 
             if (barRect.width >= 38f)
             {
-                string text = barRect.width >= 92f
-                    ? $"{track.Duration:0.##}s · {track.Ease}"
-                    : $"{track.Duration:0.##}s";
+                string text;
+                if (track.Kind == UITrackKind.SubAnimator)
+                {
+                    string subName = track.SubAnimator != null ? $"{track.SubAnimator.name}.{track.SubClipName}" : "SubAnimator";
+                    text = $"◈ {subName}";
+                }
+                else
+                {
+                    text = barRect.width >= 96f
+                        ? $"{track.Duration:0.##}s · {track.Ease}"
+                        : $"{track.Duration:0.##}s";
+                }
 
                 var barTextStyle = new GUIStyle(EditorStyles.miniBoldLabel)
                 {
                     fontSize = 9,
                     alignment = TextAnchor.MiddleLeft,
                     clipping = TextClipping.Clip,
-                    normal = { textColor = new Color(0.08f, 0.10f, 0.13f, 0.92f) }
+                    normal = { textColor = new Color(0.06f, 0.08f, 0.12f, 0.94f) }
                 };
                 GUI.Label(new Rect(barRect.x + 5f, barRect.y, barRect.width - 10f, barRect.height), text, barTextStyle);
+            }
+        }
+
+        private static void DrawSelectionOutline(Rect r)
+        {
+            Color sel = Color.white;
+            EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 1f), sel);
+            EditorGUI.DrawRect(new Rect(r.x, r.yMax - 1f, r.width, 1f), sel);
+            EditorGUI.DrawRect(new Rect(r.x, r.y, 1f, r.height), sel);
+            EditorGUI.DrawRect(new Rect(r.xMax - 1f, r.y, 1f, r.height), sel);
+        }
+
+        private static string GetTrackPrefixIcon(UITrackKind kind)
+        {
+            switch (kind)
+            {
+                case UITrackKind.AudioSfx: return "♪ ";
+                case UITrackKind.SubAnimator: return "◈ ";
+                case UITrackKind.SetActive: return "⏻ ";
+                case UITrackKind.MaterialFloat: return "✦ ";
+                case UITrackKind.CallbackEvent: return "◆ ";
+                default: return string.Empty;
             }
         }
 
@@ -414,27 +495,34 @@ namespace GameCore.UIAnimation.Editor
             {
                 case UITrackKind.AnchoredPosition:
                 case UITrackKind.LocalPosition:
-                    return new Color(0.32f, 0.65f, 0.96f, 1f); // Blue
+                    return new Color(0.32f, 0.65f, 0.96f, 1f);
                 case UITrackKind.LocalScale:
                 case UITrackKind.PunchScale:
-                    return new Color(0.95f, 0.60f, 0.28f, 1f); // Orange
+                    return new Color(0.95f, 0.60f, 0.28f, 1f);
                 case UITrackKind.CanvasGroupAlpha:
                 case UITrackKind.GraphicAlpha:
-                    return new Color(0.73f, 0.45f, 0.89f, 1f); // Purple
+                    return new Color(0.73f, 0.45f, 0.89f, 1f);
                 case UITrackKind.LocalRotationZ:
                 case UITrackKind.LocalRotationEuler:
-                    return new Color(0.95f, 0.79f, 0.30f, 1f); // Gold
+                    return new Color(0.95f, 0.79f, 0.30f, 1f);
                 case UITrackKind.GraphicColor:
                 case UITrackKind.ImageFillAmount:
-                    return new Color(0.92f, 0.38f, 0.56f, 1f); // Pink
+                case UITrackKind.MaterialFloat:
+                    return new Color(0.92f, 0.38f, 0.56f, 1f);
                 case UITrackKind.SizeDelta:
                 case UITrackKind.ShakePosition:
-                    return new Color(0.92f, 0.36f, 0.36f, 1f); // Coral Red
+                    return new Color(0.92f, 0.36f, 0.36f, 1f);
                 case UITrackKind.TextReveal:
                 case UITrackKind.NumberCounter:
-                    return new Color(0.24f, 0.78f, 0.52f, 1f); // Emerald
+                    return new Color(0.24f, 0.78f, 0.52f, 1f);
                 case UITrackKind.CallbackEvent:
-                    return new Color(0.34f, 0.84f, 0.95f, 1f); // Cyan
+                    return new Color(0.34f, 0.84f, 0.95f, 1f);
+                case UITrackKind.AudioSfx:
+                    return new Color(0.36f, 0.90f, 0.76f, 1f);
+                case UITrackKind.SubAnimator:
+                    return new Color(0.56f, 0.58f, 0.98f, 1f);
+                case UITrackKind.SetActive:
+                    return new Color(0.84f, 0.88f, 0.42f, 1f);
                 default:
                     return new Color(0.65f, 0.70f, 0.78f, 1f);
             }
