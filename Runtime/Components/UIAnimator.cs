@@ -25,11 +25,43 @@ namespace GameCore.UIAnimation
         [SerializeField] private bool _restoreInitialOnDisable = false;
 
         private UIAnimationHandle _currentHandle;
+        private UIAnimationSnapshot _authoredBaseline;
+        private bool _hasBaseline;
 
         public List<UIAnimationClip> Clips => _clips;
         public bool PlayOnEnable { get => _playOnEnable; set => _playOnEnable = value; }
         public string PlayOnEnableClip { get => _playOnEnableClip; set => _playOnEnableClip = value; }
         public bool IsPlaying => _currentHandle.IsAlive;
+
+        private void Awake()
+        {
+            EnsureBaselineCaptured();
+        }
+
+        /// <summary>
+        /// Captures the pristine authored baseline of all tracked targets once so repeated
+        /// HideAndCache Show -> Hide -> Show cycles never accumulate scale/position drift.
+        /// Call ResetBaseline() manually only if you intentionally reposition targets at runtime.
+        /// </summary>
+        public void EnsureBaselineCaptured()
+        {
+            if (_hasBaseline) return;
+            if (_authoredBaseline == null) _authoredBaseline = new UIAnimationSnapshot();
+            _authoredBaseline.CaptureAllClipsBaseline(gameObject, _clips, allowAddCanvasGroup: Application.isPlaying);
+            _hasBaseline = true;
+        }
+
+        public void ResetBaseline()
+        {
+            _hasBaseline = false;
+            EnsureBaselineCaptured();
+        }
+
+        public void RestoreBaseline()
+        {
+            if (_hasBaseline && _authoredBaseline != null)
+                _authoredBaseline.RestoreAll();
+        }
 
         private void Reset()
         {
@@ -91,13 +123,15 @@ namespace GameCore.UIAnimation
         public UIAnimationHandle PlayClip(UIAnimationClip clip, bool reverse = false, float speed = 1f)
         {
             if (clip == null) return UIAnimationHandle.Invalid;
+            EnsureBaselineCaptured();
             _currentHandle = UIAnimationRunner.PlayClip(
                 gameObject,
                 clip,
                 reverse: reverse,
                 speed: speed,
                 stopExistingForOwner: true,
-                stopWhenOwnerDisabled: _stopOnDisable);
+                stopWhenOwnerDisabled: _stopOnDisable,
+                baselineSource: _authoredBaseline);
             return _currentHandle;
         }
 

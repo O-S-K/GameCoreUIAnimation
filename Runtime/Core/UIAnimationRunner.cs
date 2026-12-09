@@ -156,7 +156,8 @@ namespace GameCore.UIAnimation
             bool reverse = false,
             float speed = 1f,
             bool stopExistingForOwner = true,
-            bool stopWhenOwnerDisabled = true)
+            bool stopWhenOwnerDisabled = true,
+            UIAnimationSnapshot baselineSource = null)
         {
             if (owner == null || clip == null) return UIAnimationHandle.Invalid;
             EnsureInstance();
@@ -169,7 +170,7 @@ namespace GameCore.UIAnimation
             if (gen == 0) gen = ++_nextGeneration;
 
             UIAnimationSnapshot snapshot = RentSnapshot();
-            snapshot.Capture(owner, clip, allowAddCanvasGroup: Application.isPlaying);
+            snapshot.Capture(owner, clip, allowAddCanvasGroup: Application.isPlaying, baselineSource: baselineSource);
 
             ref var slot = ref _slots[slotIdx];
             slot.Active = true;

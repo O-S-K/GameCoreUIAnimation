@@ -225,7 +225,7 @@ namespace GameCore.UIAnimation
             }
         }
 
-        public void Capture(GameObject owner, UIAnimationClip clip, bool allowAddCanvasGroup)
+        public void Capture(GameObject owner, UIAnimationClip clip, bool allowAddCanvasGroup, UIAnimationSnapshot baselineSource = null)
         {
             Clear();
             if (owner == null || clip == null || clip.Tracks == null) return;
@@ -237,7 +237,7 @@ namespace GameCore.UIAnimation
             // Always capture owner at slot 0 if clip manages CanvasGroup interaction
             if (clip.ManageCanvasGroupInteraction)
             {
-                FindOrAddTarget(owner, allowAddCanvasGroup, needsCanvasGroup: true);
+                FindOrAddTarget(owner, allowAddCanvasGroup, needsCanvasGroup: true, baselineSource);
             }
 
             for (int i = 0; i < count; i++)
@@ -254,8 +254,53 @@ namespace GameCore.UIAnimation
 
                 GameObject resolved = track.ResolveTarget(owner);
                 bool needsCg = track.Kind == UITrackKind.CanvasGroupAlpha;
-                _trackTargetIndices[i] = FindOrAddTarget(resolved, allowAddCanvasGroup, needsCg);
+                _trackTargetIndices[i] = FindOrAddTarget(resolved, allowAddCanvasGroup, needsCg, baselineSource);
             }
+        }
+
+        /// <summary>
+        /// Captures pristine baseline transform/alpha/color state across ALL clips of a UIAnimator
+        /// so repeated Show -> Hide -> Show cycles with HideAndCache never drift scale or position.
+        /// </summary>
+        public void CaptureAllClipsBaseline(GameObject owner, System.Collections.Generic.List<UIAnimationClip> clips, bool allowAddCanvasGroup)
+        {
+            Clear();
+            if (owner == null) return;
+
+            FindOrAddTarget(owner, allowAddCanvasGroup, needsCanvasGroup: false, baselineSource: null);
+            if (clips == null) return;
+
+            for (int c = 0; c < clips.Count; c++)
+            {
+                var clip = clips[c];
+                if (clip == null) continue;
+                if (clip.ManageCanvasGroupInteraction)
+                    FindOrAddTarget(owner, allowAddCanvasGroup, needsCanvasGroup: true, baselineSource: null);
+
+                if (clip.Tracks == null) continue;
+                for (int t = 0; t < clip.Tracks.Count; t++)
+                {
+                    var track = clip.Tracks[t];
+                    if (track == null) continue;
+                    GameObject resolved = track.ResolveTarget(owner);
+                    bool needsCg = track.Kind == UITrackKind.CanvasGroupAlpha;
+                    FindOrAddTarget(resolved, allowAddCanvasGroup, needsCg, baselineSource: null);
+                }
+            }
+        }
+
+        public bool TryCopyTargetState(GameObject go, out TargetBaseState state)
+        {
+            for (int i = 0; i < _targetCount; i++)
+            {
+                if (_targets[i].Target == go)
+                {
+                    state = _targets[i];
+                    return true;
+                }
+            }
+            state = default;
+            return false;
         }
 
         public void CaptureSingleTarget(GameObject target, bool allowAddCanvasGroup, bool needsCanvasGroup)
@@ -265,7 +310,7 @@ namespace GameCore.UIAnimation
             _trackCount = 1;
             _trackLastCachedValue[0] = int.MinValue;
             _trackCallbackFired[0] = false;
-            _trackTargetIndices[0] = FindOrAddTarget(target, allowAddCanvasGroup, needsCanvasGroup);
+            _trackTargetIndices[0] = FindOrAddTarget(target, allowAddCanvasGroup, needsCanvasGroup, baselineSource: null);
         }
 
         public void RestoreAll()
@@ -284,7 +329,7 @@ namespace GameCore.UIAnimation
             _trackCount = 0;
         }
 
-        private int FindOrAddTarget(GameObject go, bool allowAddCanvasGroup, bool needsCanvasGroup)
+        private int FindOrAddTarget(GameObject go, bool allowAddCanvasGroup, bool needsCanvasGroup, UIAnimationSnapshot baselineSource)
         {
             if (go == null) return -1;
 
@@ -315,7 +360,26 @@ namespace GameCore.UIAnimation
             }
 
             int idx = _targetCount++;
-            _targets[idx].Capture(go, allowAddCanvasGroup, needsCanvasGroup);
+            if (baselineSource != null && baselineSource.TryCopyTargetState(go, out TargetBaseState baseState))
+            {
+                _targets[idx] = baseState;
+                if (allowAddCanvasGroup && needsCanvasGroup && !_targets[idx].HasCanvasGroup)
+                {
+                    var cg = go.GetComponent<CanvasGroup>() ?? go.AddComponent<CanvasGroup>();
+                    _targets[idx].CanvasGroup = cg;
+                    _targets[idx].HasCanvasGroup = cg != null;
+                    if (cg != null)
+                    {
+                        _targets[idx].CanvasGroupAlpha = cg.alpha;
+                        _targets[idx].CanvasGroupInteractable = cg.interactable;
+                        _targets[idx].CanvasGroupBlocksRaycasts = cg.blocksRaycasts;
+                    }
+                }
+            }
+            else
+            {
+                _targets[idx].Capture(go, allowAddCanvasGroup, needsCanvasGroup);
+            }
             return idx;
         }
 

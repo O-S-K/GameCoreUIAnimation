@@ -362,5 +362,43 @@ namespace GameCore.UIAnimation.Tests
             Assert.AreEqual(0, UIAnimationRunner.ActiveCount);
             Assert.LessOrEqual(delta, 1024L, $"Expected near-zero GC across 50 warm playbacks, got {delta} bytes.");
         }
+
+        [Test]
+        public void UIAnimator_RepeatedShowHideCycles_NeverDriftScaleOrPosition()
+        {
+            var go = CreateUIObject("CachedPopup");
+            var panel = CreateUIObject("Panel", go.transform);
+            var panelRt = panel.GetComponent<RectTransform>();
+            panelRt.anchoredPosition = new Vector2(15f, 25f);
+            panelRt.localScale = Vector3.one;
+            go.AddComponent<CanvasGroup>();
+
+            var anim = go.AddComponent<UIAnimator>();
+            anim.Clips.Clear();
+
+            var show = new UIAnimationClip { Name = "Show", ManageCanvasGroupInteraction = true, InteractableAtEnd = true };
+            show.Tracks.Add(new UIAnimationTrack { Target = panel, Kind = UITrackKind.LocalScale, ValueMode = UIValueMode.RelativeFromCurrent, FromVector = new Vector3(0.75f, 0.75f, 1f), ToVector = Vector3.one, Duration = 0.2f });
+            show.Tracks.Add(new UIAnimationTrack { Target = panel, Kind = UITrackKind.AnchoredPosition, ValueMode = UIValueMode.RelativeFromCurrent, FromVector = new Vector3(0f, -100f, 0f), ToVector = Vector3.zero, Duration = 0.2f });
+
+            var hide = new UIAnimationClip { Name = "Hide", ManageCanvasGroupInteraction = true, InteractableAtEnd = false };
+            hide.Tracks.Add(new UIAnimationTrack { Target = panel, Kind = UITrackKind.LocalScale, ValueMode = UIValueMode.RelativeFromCurrent, FromVector = Vector3.one, ToVector = new Vector3(0.8f, 0.8f, 1f), Duration = 0.2f });
+            hide.Tracks.Add(new UIAnimationTrack { Target = panel, Kind = UITrackKind.AnchoredPosition, ValueMode = UIValueMode.RelativeFromCurrent, FromVector = Vector3.zero, ToVector = new Vector3(0f, -60f, 0f), Duration = 0.2f });
+
+            anim.Clips.Add(show);
+            anim.Clips.Add(hide);
+
+            for (int cycle = 0; cycle < 10; cycle++)
+            {
+                anim.Play("Show");
+                UIAnimationRunner.Tick(0.5f, 0.5f);
+                Assert.AreEqual(1f, panelRt.localScale.x, 0.0001f, $"Cycle {cycle} Show scale drifted!");
+                Assert.AreEqual(25f, panelRt.anchoredPosition.y, 0.01f, $"Cycle {cycle} Show pos drifted!");
+
+                anim.Play("Hide");
+                UIAnimationRunner.Tick(0.5f, 0.5f);
+                Assert.AreEqual(0.8f, panelRt.localScale.x, 0.0001f, $"Cycle {cycle} Hide scale drifted!");
+                Assert.AreEqual(-35f, panelRt.anchoredPosition.y, 0.01f, $"Cycle {cycle} Hide pos drifted!");
+            }
+        }
     }
 }
