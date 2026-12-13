@@ -4,6 +4,7 @@ using Cysharp.Threading.Tasks;
 using GameCore.UIAnimation.Editor;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools.Constraints;
 using UnityEngine.UI;
 
 namespace GameCore.UIAnimation.Tests
@@ -354,19 +355,21 @@ namespace GameCore.UIAnimation.Tests
                 UIAnimationRunner.Tick(0.25f, 0.25f);
             }
 
-            long before = GC.GetTotalMemory(forceFullCollection: true);
-            for (int i = 0; i < 50; i++)
+            // Unity's GC.Alloc recorder (main thread only): exact, unlike GC.GetTotalMemory deltas which pick up
+            // other threads and Editor noise. Covers PlayClip (snapshot capture: the Editor's GetComponent "fake null"
+            // used to allocate 4 objects per play here) and every Tick.
+            Assert.That(() =>
             {
-                UIAnimationRunner.PlayClip(go, clip);
-                UIAnimationRunner.Tick(0.10f, 0.10f);
-                UIAnimationRunner.Tick(0.10f, 0.10f);
-                UIAnimationRunner.Tick(0.20f, 0.20f);
-            }
-            long after = GC.GetTotalMemory(forceFullCollection: false);
-            long delta = Math.Max(0L, after - before);
+                for (int i = 0; i < 50; i++)
+                {
+                    UIAnimationRunner.PlayClip(go, clip);
+                    UIAnimationRunner.Tick(0.10f, 0.10f);
+                    UIAnimationRunner.Tick(0.10f, 0.10f);
+                    UIAnimationRunner.Tick(0.20f, 0.20f);
+                }
+            }, UnityEngine.TestTools.Constraints.Is.Not.AllocatingGCMemory(), "Warm PlayClip + Tick must not allocate.");
 
             Assert.AreEqual(0, UIAnimationRunner.ActiveCount);
-            Assert.LessOrEqual(delta, 1024L, $"Expected near-zero GC across 50 warm playbacks, got {delta} bytes.");
         }
 
         [Test]

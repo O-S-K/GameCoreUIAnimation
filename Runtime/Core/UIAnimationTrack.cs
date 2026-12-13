@@ -168,10 +168,10 @@ namespace GameCore.UIAnimation
                 Transform parent = targetGo.transform.parent;
                 if (parent != null)
                 {
-                    var layoutGroup = parent.GetComponent<LayoutGroup>();
+                    var layoutGroup = UIComponentLookup.Find<LayoutGroup>(parent.gameObject);
                     if (layoutGroup != null && layoutGroup.enabled)
                     {
-                        var layoutElement = targetGo.GetComponent<LayoutElement>();
+                        var layoutElement = UIComponentLookup.Find<LayoutElement>(targetGo);
                         bool ignored = layoutElement != null && layoutElement.enabled && layoutElement.ignoreLayout;
                         if (!ignored)
                         {
@@ -184,7 +184,7 @@ namespace GameCore.UIAnimation
 
             if (Kind == UITrackKind.GraphicColor || Kind == UITrackKind.GraphicAlpha || Kind == UITrackKind.ImageFillAmount || Kind == UITrackKind.TextReveal || Kind == UITrackKind.NumberCounter)
             {
-                bool hasOwnCanvas = targetGo != null && targetGo.GetComponent<Canvas>() != null;
+                bool hasOwnCanvas = targetGo != null && UIComponentLookup.Find<Canvas>(targetGo) != null;
                 if (!hasOwnCanvas && (Kind == UITrackKind.NumberCounter || Kind == UITrackKind.TextReveal))
                 {
                     reason = "Text mesh updates rebuild the owning Canvas batch. Isolate frequent counters on a sub-Canvas for best mobile FPS.";

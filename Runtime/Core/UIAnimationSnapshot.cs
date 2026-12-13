@@ -15,6 +15,16 @@ namespace GameCore.UIAnimation
     /// Cached component references and captured baseline transform/visual state for a single target GameObject.
     /// Shared identically by Runtime (UIAnimationRunner) and Editor (UIAnimatorPreviewController) for 100% WYSIWYG parity.
     /// </summary>
+    /// <summary>
+    /// GetComponent without the Editor allocation. In the Editor a missing component makes GetComponent return a
+    /// "fake null" object: it is allocated on every call (garbage on every PlayClip) and it is not null for C#'s
+    /// ?? and ?. operators. TryGetComponent never allocates and returns a real null.
+    /// </summary>
+    internal static class UIComponentLookup
+    {
+        public static T Find<T>(GameObject go) where T : Component => go != null && go.TryGetComponent(out T c) ? c : null;
+    }
+
     public struct TargetBaseState
     {
         public GameObject Target;
@@ -102,7 +112,7 @@ namespace GameCore.UIAnimation
                     return;
 
                 case UITrackKind.CanvasGroupAlpha:
-                    CanvasGroup = go.GetComponent<CanvasGroup>();
+                    CanvasGroup = UIComponentLookup.Find<CanvasGroup>(go);
                     if (CanvasGroup == null && allowAddCanvasGroup) CanvasGroup = go.AddComponent<CanvasGroup>();
                     HasCanvasGroup = CanvasGroup != null;
                     if (HasCanvasGroup)
@@ -116,7 +126,7 @@ namespace GameCore.UIAnimation
                 case UITrackKind.GraphicColor:
                 case UITrackKind.GraphicAlpha:
                 case UITrackKind.MaterialFloat:
-                    Graphic = go.GetComponent<Graphic>();
+                    Graphic = UIComponentLookup.Find<Graphic>(go);
                     HasGraphic = Graphic != null;
                     if (HasGraphic)
                     {
@@ -126,7 +136,7 @@ namespace GameCore.UIAnimation
                     return;
 
                 case UITrackKind.ImageFillAmount:
-                    Image = go.GetComponent<Image>();
+                    Image = UIComponentLookup.Find<Image>(go);
                     HasImage = Image != null;
                     if (HasImage) ImageFillAmount = Image.fillAmount;
                     return;
@@ -157,7 +167,7 @@ namespace GameCore.UIAnimation
                 SizeDelta = RectTransform.sizeDelta;
             }
 
-            CanvasGroup = go.GetComponent<CanvasGroup>();
+            CanvasGroup = UIComponentLookup.Find<CanvasGroup>(go);
             if (CanvasGroup == null && allowAddCanvasGroup && needsCanvasGroup)
             {
                 CanvasGroup = go.AddComponent<CanvasGroup>();
@@ -170,7 +180,7 @@ namespace GameCore.UIAnimation
                 CanvasGroupBlocksRaycasts = CanvasGroup.blocksRaycasts;
             }
 
-            Graphic = go.GetComponent<Graphic>();
+            Graphic = UIComponentLookup.Find<Graphic>(go);
             HasGraphic = Graphic != null;
             if (HasGraphic)
             {
@@ -182,14 +192,14 @@ namespace GameCore.UIAnimation
             OriginalMaterialFloat = 0f;
             HasCapturedMaterialFloat = false;
 
-            Image = Graphic as Image ?? go.GetComponent<Image>();
+            Image = Graphic as Image ?? UIComponentLookup.Find<Image>(go);
             HasImage = Image != null;
             if (HasImage)
             {
                 ImageFillAmount = Image.fillAmount;
             }
 
-            LegacyText = Graphic as Text ?? go.GetComponent<Text>();
+            LegacyText = Graphic as Text ?? UIComponentLookup.Find<Text>(go);
             HasLegacyText = LegacyText != null;
             if (HasLegacyText)
             {
@@ -197,7 +207,7 @@ namespace GameCore.UIAnimation
             }
 
 #if GAMECORE_TMP_ENABLED
-            TmpText = Graphic as TMP_Text ?? go.GetComponent<TMP_Text>();
+            TmpText = Graphic as TMP_Text ?? UIComponentLookup.Find<TMP_Text>(go);
             HasTmpText = TmpText != null;
             if (HasTmpText)
             {
@@ -457,7 +467,7 @@ namespace GameCore.UIAnimation
                 {
                     if (allowAddCanvasGroup && needsCanvasGroup && !_targets[i].HasCanvasGroup)
                     {
-                        var cg = go.GetComponent<CanvasGroup>() ?? go.AddComponent<CanvasGroup>();
+                        var cg = UIComponentLookup.Find<CanvasGroup>(go) ?? go.AddComponent<CanvasGroup>();
                         _targets[i].CanvasGroup = cg;
                         _targets[i].HasCanvasGroup = cg != null;
                         if (cg != null)
@@ -483,7 +493,7 @@ namespace GameCore.UIAnimation
                 _targets[idx] = baseState;
                 if (allowAddCanvasGroup && needsCanvasGroup && !_targets[idx].HasCanvasGroup)
                 {
-                    var cg = go.GetComponent<CanvasGroup>() ?? go.AddComponent<CanvasGroup>();
+                    var cg = UIComponentLookup.Find<CanvasGroup>(go) ?? go.AddComponent<CanvasGroup>();
                     _targets[idx].CanvasGroup = cg;
                     _targets[idx].HasCanvasGroup = cg != null;
                     if (cg != null)
