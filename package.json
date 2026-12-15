@@ -4,6 +4,7 @@
   "displayName": "GameCore UI Animation & Visual Timeline Studio",
   "description": "Zero-GC struct-based UI animation sequencer with Analytical Spring physics, dockable Timeline Studio, inline Ease Curve bar overlays, Slow-Mo/Loop/Solo EditMode scrub preview with auto-restore, 1-click Mirror Show->Hide, Additive Layers & Clip Chaining, AudioSfx/SubAnimator/SetActive/MaterialFloat cues, Visual Preset Browser, UIButtonJuice, Performance Guard, and GameCoreFramework IUITransition auto-wire.",
   "unity": "6000.0",
+  "license": "MIT",
   "dependencies": {
     "com.gamecore.framework": "0.9.0"
   }
